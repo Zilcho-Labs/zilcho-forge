@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>Zilcho-Forge</Name>
+  <Repository>ghcr.io/zilcho-labs/zilcho-forge:latest</Repository>
+  <Registry>https://github.com/Zilcho-Labs/zilcho-forge/pkgs/container/zilcho-forge</Registry>
+  <Network>bridge</Network><MyIP></MyIP><Shell>sh</Shell><Privileged>false</Privileged>
+  <Author>Zilcho Labs</Author>
+  <Support>https://github.com/Zilcho-Labs/zilcho-forge</Support>
+  <Project>https://github.com/Zilcho-Labs/zilcho-forge</Project>
+  <Overview>Shrink your movie and TV library to save disk space. Zilcho Forge Media scans your library, shows how much space you could save, and converts videos to H.265 (or H.264, or AV1 where your hardware supports it) one folder or file at a time. Your folders glow by status: grey means nothing is converted yet, blue means some files are, green means all of them are, yellow means queued or converting, and red means a problem. Filter folders by name or colour, collapse conversion options to keep your folders front and center, choose speed, quality, audio/subtitle languages, pack subtitles, and even out or boost sound. Built-in sign-in with roles and optional two-step codes protects access. Each new file is checked from start to end and given a VMAF picture quality score before anything is replaced. Your old video moves to a separate waiting folder (outside your media folders), where you can compare original and new pictures with an on-picture slider or side by side, watch 10-second clips, and delete or restore originals in your own time. Also includes Try First samples, Library Health reports, automated Rules, Schedules, media server playback awareness (Jellyfin, Emby, Plex), Sonarr/Radarr integration, notifications, and optional subtitles from Zilcho Subs. Hardware encoding through Intel QuickSync, VAAPI, or NVIDIA NVENC is used when available; otherwise it falls back to the CPU. Licensed under GNU GPL v3 or later. IMPORTANT: Always map the waiting folder to a real folder on your server (the Waiting to Delete folder path below), otherwise old videos are lost when the container is recreated. Forge uses all processor cores by default. To limit it, switch on Advanced View and use CPU Pinning, or add for example --cpus=3 to Extra Parameters. The default memory limit is 6 GB (--memory).</Overview>
+  <Category>MediaApp:Video Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8787]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/Zilcho-Labs/zilcho-forge/main/unraid/icon.png</Icon>
+  <ExtraSearchTerms>convert transcode hevc h265 av1 shrink compress vaapi jellyfin plex</ExtraSearchTerms>
+  <Requires>An Intel or AMD graphics chip (optional) for faster hardware encoding; otherwise the CPU is used, which is slower. Needs a fast drive for work-in-progress files (the Temp folder).</Requires>
+  <TemplateURL>https://raw.githubusercontent.com/Zilcho-Labs/zilcho-forge/main/unraid/zilcho-forge.xml</TemplateURL>
+  <ExtraParams>--memory=6g</ExtraParams>
+  <Config Name="Web UI Port" Target="8787" Default="8787" Mode="tcp" Description="Choose an unused host port" Type="Port" Display="always" Required="true" Mask="false">8787</Config>
+  <Config Name="App Data" Target="/config" Default="/mnt/user/appdata/zilcho-forge" Mode="rw" Description="Settings and history" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/zilcho-forge</Config>
+  <Config Name="Temp folder" Target="/temp" Default="/mnt/cache/zilcho-forge-temp" Mode="rw" Description="A fast drive for work-in-progress files (the NVMe cache is ideal). Needs room for the biggest file you convert." Type="Path" Display="always" Required="true" Mask="false">/mnt/cache/zilcho-forge-temp</Config>
+  <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="rw" Description="Your movie and TV library. WARNING: Converting replaces files here. Pick your movies and shows folders, not the whole array, if you can. (The old video is moved to the waiting folder below.)" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
+  <Config Name="Waiting to Delete folder" Target="/review" Default="/mnt/user/forge-waiting-to-delete" Mode="rw" Description="Old videos wait here after a conversion so you can test the new ones. Pick a folder OUTSIDE your media folders so Jellyfin/Plex never show them twice. Forge only deletes files it put there itself, and only when you click Delete." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/forge-waiting-to-delete</Config>
+  <Config Name="Waiting folder (inside the container)" Target="REVIEW_DIR" Default="/review" Mode="" Description="Leave this as /review. It is the container-side name of the waiting folder above." Type="Variable" Display="advanced" Required="true" Mask="false">/review</Config>
+  <Config Name="Max jobs" Target="MAX_JOBS" Default="1" Mode="" Description="How many files convert at the same time" Type="Variable" Display="always" Required="true" Mask="false">1</Config>
+  <Config Name="CPU threads per job" Target="THREADS" Default="0" Mode="" Description="0 uses every processor core the container is allowed (shared between jobs). Enter a number to limit each conversion." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="Intel/AMD GPU" Target="/dev/dri" Default="/dev/dri" Mode="" Description="Passes the GPU in for hardware encoding. Remove it if you have no Intel or AMD GPU." Type="Device" Display="always" Required="false" Mask="false">/dev/dri</Config>
+</Container>

@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>Zilcho Labs builds self-hosted media tools. This repository holds Zilcho Forge Media, an Unraid Docker app that scans your movie and TV library, shows potential space savings with colour-coded glowing folders, and converts videos to H.265, H.264, or AV1 with Intel QuickSync, VAAPI, NVIDIA NVENC, or CPU encoding. Converted files are checked end-to-end and scored with VMAF while originals wait safely in a separate review folder until you choose to delete or restore them. Licensed under GNU GPL v3 or later. For help, bug reports, and feature requests, open an issue at https://github.com/Zilcho-Labs/zilcho-forge/issues</Profile>
+  <Icon>https://raw.githubusercontent.com/Zilcho-Labs/zilcho-forge/main/unraid/icon.png</Icon>
+  <WebPage>https://zilcholabs.com</WebPage>
+</CommunityApplications>

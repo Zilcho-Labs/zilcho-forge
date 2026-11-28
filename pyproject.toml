@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zilcho-forge"
+dynamic = ["version"]
+description = "Zilcho Forge Media: converts video libraries"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "apprise==2.3.0",
+    "segno==1.6.6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "httpx",
+]
+
+[tool.setuptools.packages.find]
+include = ["zilcho_forge*"]
+
+[tool.setuptools.package-data]
+zilcho_forge = ["web/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "zilcho_forge.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["real_sign_in: sign in for real instead of as the built-in test admin"]

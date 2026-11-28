@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Sign In - Zilcho Forge Media</title>
+<link rel="icon" type="image/png" href="/static/icon.png">
+<link rel="stylesheet" href="/static/style.css?v=__VERSION__">
+<script type="module" src="/static/signin.js?v=__VERSION__"></script>
+</head>
+<body>
+<main class="signin glass settings-box">
+  <h1 class="brand">
+    <img class="brand-mark" src="/static/icon.png" alt="" width="32" height="32">
+    <span>Zilcho Forge Media</span>
+  </h1>
+  <p class="field-note" id="notice" role="status"></p>
+
+  <form id="view-setup" class="signin-view" hidden novalidate>
+    <h2>Set Up Forge</h2>
+    <p class="field-note">Create the super admin account. It manages everyone else.</p>
+    <div class="field"><label for="setup-code">Setup code</label><input type="text" id="setup-code" autocomplete="off" autocapitalize="none" spellcheck="false" required></div>
+    <p class="field-note">Find it in Forge's log (in Unraid, click the Forge icon, then Logs), or in setup-code.txt in the app data folder.</p>
+    <div class="field"><label for="setup-user">Username</label><input type="text" id="setup-user" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+    <div class="field"><label for="setup-pass">Password (at least 8 characters; 12+ recommended)</label><input type="password" id="setup-pass" autocomplete="new-password" required></div>
+    <div class="pw-meter" id="setup-meter"></div>
+    <div class="field"><label for="setup-again">Password again</label><input type="password" id="setup-again" autocomplete="new-password" required></div>
+    <div class="field"><label for="setup-email">Email (optional, for password links)</label><input type="email" id="setup-email" autocomplete="email" autocapitalize="none" spellcheck="false"></div>
+    <p class="signin-error" role="alert"></p>
+    <button type="submit" class="btn btn-primary">Create Account</button>
+  </form>
+
+  <form id="view-signin" class="signin-view" hidden novalidate>
+    <h2>Sign In</h2>
+    <div class="field"><label for="signin-user">Username</label><input type="text" id="signin-user" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+    <div class="field"><label for="signin-pass">Password</label><input type="password" id="signin-pass" autocomplete="current-password" required></div>
+    <p class="signin-error" role="alert"></p>
+    <button type="submit" class="btn btn-primary">Sign In</button>
+    <button type="button" class="btn btn-ghost" id="forgot-link" hidden>Forgot Password?</button>
+    <p class="field-note" id="forgot-none" hidden>Forgot your password? Ask an admin to reset your password.</p>
+  </form>
+
+  <form id="view-code" class="signin-view" hidden novalidate>
+    <h2>Enter Your Code</h2>
+    <div class="field"><label for="code-value">6-digit code from your authenticator app</label><input type="text" id="code-value" autocomplete="one-time-code" inputmode="text" autocapitalize="none" spellcheck="false" required></div>
+    <p class="field-note">No phone? Enter one of your backup codes instead.</p>
+    <p class="signin-error" role="alert"></p>
+    <button type="submit" class="btn btn-primary">Continue</button>
+    <button type="button" class="btn btn-ghost back">Back to Sign In</button>
+  </form>
+
+  <form id="view-password" class="signin-view" hidden novalidate>
+    <h2>Choose Your Password</h2>
+    <p class="field-note">Replace the temporary password with one only you know.</p>
+    <div class="field"><label for="change-pass">New password (at least 8 characters; 12+ recommended)</label><input type="password" id="change-pass" autocomplete="new-password" required></div>
+    <div class="pw-meter" id="change-meter"></div>
+    <div class="field"><label for="change-again">New password again</label><input type="password" id="change-again" autocomplete="new-password" required></div>
+    <p class="signin-error" role="alert"></p>
+    <button type="submit" class="btn btn-primary">Save Password</button>
+    <button type="button" class="btn btn-ghost" id="change-out">Sign Out</button>
+  </form>
+
+  <form id="view-forgot" class="signin-view" hidden novalidate>
+    <h2>Forgot Password</h2>
+    <div class="field"><label for="forgot-who">Username or email</label><input type="text" id="forgot-who" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
+    <p class="field-note">Nothing arrived? Ask an admin to reset your password.</p>
+    <p class="signin-error" role="alert"></p>
+    <button type="submit" class="btn btn-primary">Send Link</button>
+    <button type="button" class="btn btn-ghost back">Back to Sign In</button>
+  </form>
+
+  <form id="view-reset" class="signin-view" hidden novalidate>
+    <h2>New Password</h2>
+    <div class="field"><label for="reset-pass">New password (at least 8 characters; 12+ recommended)</label><input type="password" id="reset-pass" autocomplete="new-password" required></div>
+    <div class="pw-meter" id="reset-meter"></div>
+    <div class="field"><label for="reset-again">New password again</label><input type="password" id="reset-again" autocomplete="new-password" required></div>
+    <p class="signin-error" role="alert"></p>
+    <button type="submit" class="btn btn-primary">Save Password</button>
+    <button type="button" class="btn btn-ghost back">Back to Sign In</button>
+  </form>
+
+  <p class="field-note">Version __VERSION__</p>
+</main>
+</body>
+</html>

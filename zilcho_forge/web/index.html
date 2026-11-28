@@ -1,0 +1,871 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Zilcho Forge Media</title>
+<link rel="icon" type="image/png" href="/static/icon.png">
+<link rel="stylesheet" href="/static/style.css?v=__VERSION__">
+<script type="module" src="/static/app.js?v=__VERSION__"></script>
+<script type="module" src="/static/account.js?v=__VERSION__"></script>
+</head>
+<body>
+<a class="skip" id="skip-link" href="#main">Skip to folders</a>
+
+<header class="topbar glass" aria-label="Zilcho Forge Media header">
+  <div class="topbar-row">
+    <h1 class="brand">
+      <img class="brand-mark" src="/static/icon.png" alt="" width="32" height="32">
+      <span>Zilcho Forge Media</span>
+    </h1>
+
+    <section class="stats" aria-label="Library statistics">
+      <div class="stat"><span class="stat-num" id="stat-converted">0</span><span class="stat-label">files converted</span></div>
+      <div class="stat"><span class="stat-num" id="stat-saved">0 B</span><span class="stat-label">space saved</span></div>
+      <div class="stat"><span class="stat-num" id="stat-waiting">0</span><span class="stat-label">files in queue</span></div>
+      <div class="stat stat-total"><span class="stat-num" id="stat-library">-</span><span class="stat-label">could still be saved</span></div>
+    </section>
+
+    <div class="topbar-actions">
+      <a class="who" href="#account" title="My Account">Signed in as <strong id="who-name"></strong></a>
+      <button type="button" class="btn" id="scan-btn">Scan Library</button>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="Pages">
+    <button type="button" class="tab" role="tab" id="tab-library" aria-selected="true" aria-controls="panel-library" tabindex="0">Library</button>
+    <button type="button" class="tab" role="tab" id="tab-review" aria-selected="false" aria-controls="panel-review" tabindex="-1">Waiting to Delete <span class="tab-badge" id="review-badge" hidden>0</span></button>
+    <button type="button" class="tab" role="tab" id="tab-history" aria-selected="false" aria-controls="panel-history" tabindex="-1">History</button>
+    <button type="button" class="tab" role="tab" id="tab-health" aria-selected="false" aria-controls="panel-health" tabindex="-1">Health</button>
+    <button type="button" class="tab" role="tab" id="tab-rules" data-admin aria-selected="false" aria-controls="panel-rules" tabindex="-1">Rules</button>
+    <button type="button" class="tab" role="tab" id="tab-settings" data-admin aria-selected="false" aria-controls="panel-settings" tabindex="-1">Settings</button>
+    <button type="button" class="tab" role="tab" id="tab-account" aria-selected="false" aria-controls="panel-account" tabindex="-1">My Account</button>
+  </div>
+
+  <div class="scan-progress" id="scan-progress" hidden role="status" aria-live="polite">
+    <div class="bar indeterminate" id="scan-bar"><span></span></div>
+    <div class="scan-row">
+      <p id="scan-text">Scanning...</p>
+      <button type="button" class="btn btn-small" id="scan-pause" data-admin>Pause</button>
+      <button type="button" class="btn btn-small btn-danger" id="scan-cancel" data-admin>Cancel Scan</button>
+    </div>
+  </div>
+
+  <div class="legend-row" id="legend-row">
+    <ul class="legend" aria-label="Filter folders by colour">
+      <li><button type="button" class="legend-btn" data-status="grey" aria-pressed="false"><span class="dot grey" aria-hidden="true"></span>Grey: nothing converted</button></li>
+      <li><button type="button" class="legend-btn" data-status="blue" aria-pressed="false"><span class="dot glow-blue" aria-hidden="true"></span>Blue: some converted</button></li>
+      <li><button type="button" class="legend-btn" data-status="green" aria-pressed="false"><span class="dot glow-green" aria-hidden="true"></span>Green: everything converted</button></li>
+      <li><button type="button" class="legend-btn" data-status="yellow" aria-pressed="false"><span class="dot glow-yellow" aria-hidden="true"></span>Yellow: waiting in the queue</button></li>
+      <li><button type="button" class="legend-btn" data-status="red" aria-pressed="false"><span class="dot glow-red" aria-hidden="true"></span>Red: a problem</button></li>
+    </ul>
+    <span class="tip" data-tip="Each folder glows by what is inside it, including the folders within it. Click a colour to show only folders of that colour (click again to show all). If a folder has several kinds of file, it shows the most urgent colour: red first, then yellow, then green, then blue.">?</span>
+  </div>
+  <p class="hw-banner" id="offline-banner" role="status" hidden>The server cannot be reached. Showing the last information received.</p>
+  <p class="hw-banner" id="hw-banner" role="status" hidden>Checking your hardware...</p>
+</header>
+
+<div id="panel-library" role="tabpanel" aria-labelledby="tab-library">
+<section class="glass now-watching" id="now-watching" aria-labelledby="now-h" hidden>
+  <h2 id="now-h">Now watching <span class="tip" data-tip="What your media servers are playing. These files can still be added to the queue: they keep their place and are converted after playback stops. Only admins see this list.">?</span></h2>
+  <ul class="rows" id="now-list"></ul>
+</section>
+<nav class="crumbs" id="crumbs" aria-label="Where you are in your library"></nav>
+
+<div class="layout">
+  <main id="main" class="main" aria-label="Your folders and files" tabindex="-1">
+
+    <section class="toolbar glass" aria-label="Convert">
+      <div class="convert-bar">
+        <div class="convert-bar-main">
+          <span class="convert-summary" id="convert-summary">H.265 · Medium · Balanced</span>
+          <button type="button" class="btn btn-small btn-ghost" id="convert-toggle" aria-expanded="false" aria-controls="convert-fields">Conversion Options</button>
+        </div>
+        <div class="convert-bar-actions">
+          <button type="button" class="btn btn-small" id="try-btn" hidden>Try First</button>
+          <button type="button" class="btn btn-primary btn-small" id="start-btn">Start</button>
+        </div>
+      </div>
+      <p class="field-note convert-bar-note" id="start-note" aria-live="polite"></p>
+      <div class="convert-fields" id="convert-fields" hidden>
+      <div class="field">
+        <label for="codec-pick">Convert to <span class="tip" data-tip="The video format the new files will use. H.265 makes files much smaller with the same picture quality and plays on most TVs and phones from the last several years. H.264 is the safest for very old devices.">?</span></label>
+        <select id="codec-pick">
+          <option value="hevc">H.265 (recommended)</option>
+          <option value="h264">H.264</option>
+          <option value="av1">AV1</option>
+          <option value="copy">Clean up tracks only</option>
+        </select>
+        <p class="field-note" id="codec-note"></p>
+      </div>
+
+      <div class="field" id="encoder-field" hidden>
+        <label for="encoder-pick">Convert with <span class="tip" data-tip="Graphics features work if your processor has built-in graphics, or the computer has a graphics card (and Forge is allowed to use it). Graphics chip: much faster and uses less power, but bigger files. Processor only: slower, but smaller files at similar quality.">?</span></label>
+        <select id="encoder-pick">
+          <option value="gpu">Graphics (faster)</option>
+          <option value="cpu">Processor (smaller files)</option>
+        </select>
+      </div>
+
+      <div class="field" id="speed-field">
+        <label for="speed-range">Speed</label>
+        <div class="slider" id="speed-slider">
+          <input type="range" id="speed-range" min="0" max="4" step="1" value="2" aria-describedby="speed-hint">
+          <div class="ticks" id="speed-ticks" aria-hidden="true"></div>
+          <div class="slider-ends" aria-hidden="true"><span>Faster</span><span>Slower</span></div>
+        </div>
+        <output class="range-value" id="speed-value" for="speed-range">Medium</output>
+        <p class="field-note" id="speed-hint">Slower usually means a smaller file at the same quality.</p>
+        <p class="field-note" id="speed-note" hidden></p>
+      </div>
+
+      <div class="field" id="quality-field">
+        <label for="quality-range">Quality</label>
+        <div class="slider" id="quality-slider">
+          <input type="range" id="quality-range" min="0" max="4" step="1" value="2" aria-describedby="quality-hint">
+          <div class="ticks" id="quality-ticks" aria-hidden="true"></div>
+          <div class="slider-ends" aria-hidden="true"><span>Smaller file</span><span>Better picture</span></div>
+        </div>
+        <output class="range-value" id="quality-value" for="quality-range">Balanced (recommended)</output>
+        <p class="field-note" id="quality-hint">Left makes smaller files. Right keeps more of the picture.</p>
+      </div>
+
+      <div class="field" id="subs-field" hidden>
+        <label for="subs-pick">Missing subtitles <span class="tip" data-tip="Zilcho Subs makes subtitles from the video's sound, so wording may contain mistakes. Convert now adds a subtitle file afterwards. Create first waits, puts them inside the new video and moves the separate files to the waiting folder. If Zilcho Subs fails or takes over 24 hours, the video is converted anyway.">?</span></label>
+        <select id="subs-pick">
+          <option value="off">Do not request</option>
+          <option value="now">Convert now, add a subtitle file</option>
+          <option value="first">Create first, put inside the video</option>
+        </select>
+      </div>
+
+      <div class="field field-wide">
+        <label class="check"><input type="checkbox" id="rename-pick"><span>Rename converted files</span></label>
+        <label class="check" id="unmonitor-row" hidden><input type="checkbox" id="unmonitor-pick"><span>Stop Sonarr and Radarr monitoring converted files</span></label>
+      </div>
+
+      <details class="more field-wide" id="more-options">
+        <summary>Languages, subtitles and sound <span class="muted" id="more-summary"></span></summary>
+        <div class="more-grid">
+          <fieldset class="langs">
+            <legend>Audio languages to keep</legend>
+            <div class="lang-list" id="audio-lang-list"></div>
+          </fieldset>
+          <fieldset class="langs">
+            <legend>Subtitle languages to keep</legend>
+            <div class="lang-list" id="subs-lang-list"></div>
+          </fieldset>
+          <p class="field-note more-wide" id="lang-note" role="status"></p>
+          <fieldset class="langs">
+            <legend>Subtitle files</legend>
+            <label class="check"><input type="checkbox" id="pack-subs"><span>Pack subtitle files into the video</span></label>
+            <label class="check"><input type="checkbox" id="move-subs" aria-describedby="move-reason"><span>Also move the separate subtitle files to the waiting folder</span></label>
+            <p class="field-note" id="move-reason"></p>
+          </fieldset>
+          <fieldset class="langs">
+            <legend>Sound</legend>
+            <label class="check"><input type="checkbox" id="level-audio" aria-describedby="sound-note"><span>Even out volume</span></label>
+            <div class="field">
+              <label for="boost-pick">Volume boost</label>
+              <select id="boost-pick" aria-describedby="sound-note">
+                <option value="off">Off</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </div>
+            <p class="field-note" id="sound-note">The original sound stays. An extra sound track with the change is added and plays first. Surround extras such as Atmos stay only on the original track.</p>
+          </fieldset>
+        </div>
+      </details>
+      <p class="field-note field-wide" id="original-note" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section aria-labelledby="folders-h">
+      <div class="section-head">
+        <button type="button" class="btn btn-small" id="back-btn" hidden><span aria-hidden="true">←</span> Back</button>
+        <h2 id="folders-h">Folders</h2>
+        <input type="search" class="folder-search" id="folder-search" placeholder="Filter folders..." aria-label="Filter folders and files by name" autocomplete="off" spellcheck="false">
+        <label class="check hide-done"><input type="checkbox" id="hide-done"><span>Hide completed</span></label>
+        <span class="tip" aria-label="About Hide completed" data-tip="Completed means every video inside is already in the format chosen under Convert to. Hiding them changes nothing on your server. Select All and Start leave hidden items alone. Not used with Clean up tracks only.">?</span>
+        <button type="button" class="btn btn-ghost btn-small" id="select-all-btn">Select All</button>
+        <button type="button" class="btn btn-ghost btn-small" id="clear-sel-btn" hidden>Clear Selection</button>
+      </div>
+      <p class="field-note" id="hidden-note" role="status" hidden></p>
+      <div class="cards" id="folder-grid" role="list"></div>
+      <p class="empty" id="folders-empty" hidden></p>
+    </section>
+
+    <section aria-labelledby="files-h" id="files-section" hidden>
+      <div class="section-head"><h2 id="files-h">Files</h2></div>
+      <ul class="files" id="file-list"></ul>
+      <p class="empty" id="files-more" hidden></p>
+    </section>
+  </main>
+
+  <aside class="queue glass" id="queue-panel" aria-label="Conversion queue">
+    <div class="queue-head">
+      <h2>Queue <span class="queue-pill" id="queue-head-count" hidden></span></h2>
+      <div class="queue-actions">
+        <button type="button" class="btn btn-small" id="pause-btn" data-admin>Pause</button>
+        <button type="button" class="btn btn-small" id="retry-btn" hidden>Retry Failed</button>
+        <button type="button" class="btn btn-small" id="queue-clear-btn" data-admin hidden>Clear Queue</button>
+      </div>
+    </div>
+    <div class="queue-bar" id="queue-bar" hidden>
+      <label class="check"><input type="checkbox" id="queue-all"><span id="queue-all-label">Select all</span></label>
+      <div class="queue-moves" id="queue-moves" role="group" aria-label="Move or remove the selected items" hidden>
+        <button type="button" class="btn btn-small" id="queue-top" data-admin>Move to Top</button>
+        <button type="button" class="btn btn-small" id="queue-up" data-admin>Move Up</button>
+        <button type="button" class="btn btn-small" id="queue-down" data-admin>Move Down</button>
+        <button type="button" class="btn btn-small" id="queue-bottom" data-admin>Move to Bottom</button>
+        <button type="button" class="btn btn-small btn-danger" id="queue-remove">Remove</button>
+      </div>
+    </div>
+    <p class="queue-state" id="queue-state" role="status"></p>
+    <ul class="jobs" id="job-list"></ul>
+    <p class="field-note" id="queue-more" hidden></p>
+    <p class="empty" id="queue-empty">The queue is empty. Choose folders or files and press Start. Finished conversions are listed in History.</p>
+  </aside>
+</div>
+
+<button type="button" class="queue-toggle btn btn-primary" id="queue-toggle" aria-controls="queue-panel" aria-expanded="false">Queue (<span id="queue-count">0</span>)</button>
+</div>
+
+<section id="panel-review" class="review" role="tabpanel" aria-labelledby="tab-review" hidden>
+  <div class="section-head">
+    <h2 id="review-h">Waiting to Delete <span class="tip" data-tip="After a conversion your new video stays in your library and the old one is moved here, outside the folders your media server looks at. Test the new video in your own time. When you are happy, select Delete Original. If there is a problem with the new video, select Restore Original.">?</span></h2>
+  </div>
+  <p class="review-summary" id="review-summary" role="status" aria-live="polite"></p>
+  <p class="hw-banner" id="review-starting" role="status" hidden>Still starting up. Try again in a moment.</p>
+  <p class="note review-note" id="review-off" role="status" hidden>No waiting folder is set up, so old videos are kept next to the new ones as .original. Set a waiting folder to keep your library tidy.</p>
+  <div class="hw-banner review-warning" id="review-warning-box" role="status" hidden>
+    <p id="review-warning"></p>
+    <button type="button" class="btn btn-small" id="review-reset-btn" data-admin hidden>Reset Waiting Folder Check</button>
+  </div>
+  <p class="note review-note" id="review-untracked" role="status" hidden></p>
+  <div id="review-main" tabindex="-1">
+  <div class="review-bar" id="review-bar">
+    <button type="button" class="btn btn-ghost btn-small" id="review-select-all" data-admin>Select All</button>
+    <button type="button" class="btn btn-ghost btn-small" id="review-clear-sel" data-admin hidden>Clear Selection</button>
+    <button type="button" class="btn btn-small" id="review-remove-sel" data-admin disabled hidden>Remove Selected From List</button>
+    <button type="button" class="btn btn-danger btn-small" id="review-delete-sel" data-admin disabled>Delete Selected</button>
+  </div>
+  <ul class="review-list" id="review-list" aria-labelledby="review-h"></ul>
+  <p class="empty" id="review-empty" hidden>Nothing is waiting. After a conversion, old videos show up here so you can test the new ones first.</p>
+  </div>
+</section>
+
+<section id="panel-history" class="review" role="tabpanel" aria-labelledby="tab-history" hidden>
+  <div class="section-head">
+    <h2 id="history-h">History</h2>
+  </div>
+  <p class="review-summary" id="history-summary" role="status" aria-live="polite"></p>
+  <div id="history-main" tabindex="-1">
+    <section class="glass settings-box savings" id="savings" aria-labelledby="savings-h" hidden>
+      <h3 id="savings-h">Space Savings <span class="tip" aria-label="About savings" data-tip="Space saved is the difference between an original and its new video, counted once the original is deleted from Waiting to Delete. Until then the original is listed as waiting to be freed.">?</span></h3>
+      <div class="totals">
+        <div class="stat"><span class="stat-num" id="savings-freed">0 B</span><span class="stat-label">space saved</span></div>
+        <div class="stat"><span class="stat-num" id="savings-waiting">0 B</span><span class="stat-label">waiting to be freed</span></div>
+      </div>
+      <details>
+        <summary>By show or movie</summary>
+        <ul class="rows" id="savings-groups"></ul>
+        <p class="field-note" id="savings-groups-more" hidden></p>
+      </details>
+      <details>
+        <summary>By month</summary>
+        <ul class="rows" id="savings-months"></ul>
+        <p class="field-note" id="savings-months-empty" hidden>Nothing has been saved yet.</p>
+      </details>
+    </section>
+    <ul class="history-list" id="history-list" aria-labelledby="history-h"></ul>
+    <p class="empty" id="history-empty" hidden>Finished conversions and items removed from the queue are listed here.</p>
+  </div>
+</section>
+
+<section id="panel-health" class="review" role="tabpanel" aria-labelledby="tab-health" hidden>
+  <div class="section-head">
+    <h2 id="health-h">Library Health <span class="tip" aria-label="About library health" data-tip="Forge only reports problems here. It never changes or deletes anything in your library from this page.">?</span></h2>
+  </div>
+  <div id="health-main" class="health-grid" tabindex="-1">
+    <section class="glass settings-box" aria-labelledby="damage-h">
+      <h3 id="damage-h">Damage Check <span class="tip" aria-label="About the damage check" data-tip="Reads the whole picture and sound of every file to find ones that are broken. This is slow: a large library can take weeks. It waits while a conversion is running, and a later check skips files that were already checked and have not changed.">?</span></h3>
+      <div class="damage-controls" id="damage-controls" data-admin>
+      <div class="field">
+        <label for="damage-where">What to check</label>
+        <select id="damage-where"></select>
+      </div>
+      <label class="check"><input type="checkbox" id="damage-again"><span>Check files again, even if already checked</span></label>
+      <div class="conn-actions">
+        <button type="button" class="btn btn-small btn-primary" id="damage-start">Start Check</button>
+        <button type="button" class="btn btn-small" id="damage-pause" hidden>Pause</button>
+        <button type="button" class="btn btn-small btn-danger" id="damage-cancel" hidden>Cancel Check</button>
+      </div>
+      </div>
+      <div id="damage-running" hidden>
+        <div class="bar" id="damage-bar" role="progressbar" aria-label="Files checked" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+        <div class="bar thin" id="damage-file-bar" role="progressbar" aria-label="Current file" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+      </div>
+      <p class="field-note" id="damage-text" role="status"></p>
+      <ul class="rows" id="damage-list"></ul>
+    </section>
+    <section class="glass settings-box" aria-labelledby="report-h">
+      <h3 id="report-h">Library Report</h3>
+      <p class="field-note" id="report-summary" role="status"></p>
+      <div id="report-sections"></div>
+    </section>
+  </div>
+</section>
+
+<section id="panel-rules" data-admin class="review" role="tabpanel" aria-labelledby="tab-rules" hidden>
+  <div class="section-head">
+    <h2 id="rules-h">Rules <span class="tip" aria-label="About rules" data-tip="A rule queues new files for conversion by itself. Each file is queued by a rule only once, after it has stayed unchanged for the waiting period. If two rules match, the higher one is used. Originals go to Waiting to Delete: a rule never deletes anything.">?</span></h2>
+  </div>
+  <div id="rules-main" class="rules-main" tabindex="-1">
+    <p class="field-note" id="rules-status" role="status"></p>
+    <div class="glass settings-box">
+      <div class="field">
+        <label for="rules-free">Keep at least this much free on the waiting folder's drive (GB)</label>
+        <input type="number" id="rules-free" min="0" step="1" inputmode="numeric">
+      </div>
+      <div class="conn-actions">
+        <button type="button" class="btn btn-small" id="rules-add">Add Rule</button>
+        <button type="button" class="btn btn-small btn-primary" id="rules-save" disabled>Save Rules</button>
+        <button type="button" class="btn btn-small" id="rules-run">Check for New Files Now</button>
+      </div>
+      <p class="field-note" id="rules-note" role="status"></p>
+    </div>
+    <div id="rules-list" class="rules-list"></div>
+    <p class="empty" id="rules-empty" hidden>No rules yet. Select Add Rule to make one. A new rule is off until you switch it on and save.</p>
+  </div>
+</section>
+
+<section id="panel-settings" data-admin class="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+  <div class="settings-nav" id="settings-nav" role="group" aria-label="Settings sections">
+    <button type="button" class="btn btn-small" data-group="all" aria-pressed="true">All</button>
+    <button type="button" class="btn btn-small" data-group="conversion" aria-pressed="false">Conversion</button>
+    <button type="button" class="btn btn-small" data-group="connections" aria-pressed="false">Connections &amp; Schedule</button>
+    <button type="button" class="btn btn-small" data-group="server" aria-pressed="false">People &amp; Server</button>
+  </div>
+  <div id="settings-main" class="settings-grid" tabindex="-1">
+    <section class="glass settings-box" data-group="server" aria-labelledby="people-h">
+      <h2 id="people-h">People <span class="tip" data-tip="Admins change settings, manage people and delete or restore originals. Users browse, use Try First and convert.">?</span></h2>
+      <div id="people-list"></div>
+      <p class="field-note" id="people-status" role="status"></p>
+      <h3>Add a Person</h3>
+      <form class="connection" id="people-add" novalidate>
+        <div class="field"><label for="new-username">Username</label><input type="text" id="new-username" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="field"><label for="new-name">Name</label><input type="text" id="new-name" autocomplete="off" maxlength="60"></div>
+        <div class="field"><label for="new-role">Role</label><select id="new-role"><option value="user">User</option><option value="admin">Admin</option></select></div>
+        <div class="field"><label for="new-email">Email (optional)</label><input type="email" id="new-email" autocomplete="off"></div>
+        <div class="field"><label for="new-message">Message address (optional, for texts or other services)</label><input type="password" id="new-message" autocomplete="new-password"></div>
+        <p class="field-note">Use an address only this person can read.</p>
+        <label class="check"><input type="checkbox" id="new-show"><span>Show me the temporary password instead of sending it</span></label>
+        <div class="conn-actions"><button type="submit" class="btn btn-primary btn-small">Add Person</button></div>
+        <p class="field-note" id="people-add-status" role="status"></p>
+      </form>
+    </section>
+
+    <section class="glass settings-box" data-group="server" aria-labelledby="address-h">
+      <h2 id="address-h">Forge Web Address</h2>
+      <p class="field-note">The address people use to open Forge, starting with https when it is reached from outside your home. "Forgot password" links use it, and are off until it is saved and email is set up.</p>
+      <form class="connection" id="address-form" novalidate>
+        <p class="field-note super-note" hidden>Only the super admin can change this, because password links depend on it.</p>
+        <fieldset class="plain-set" data-super>
+        <div class="field"><label for="address-value">Web address</label><input type="text" id="address-value" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <div class="conn-actions"><button type="submit" class="btn btn-primary btn-small">Save Address</button></div>
+        </fieldset>
+        <p class="field-note" id="address-status" role="status"></p>
+      </form>
+    </section>
+
+    <form class="glass settings-box" data-group="conversion" id="defaults-form" aria-labelledby="defaults-h">
+      <h2 id="defaults-h">Defaults for New Conversions</h2>
+      <p class="muted">The Convert box starts with these. You can still change them there for one batch. Files already waiting in the queue do not change.</p>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" id="set-gpu"><span>Use the graphics chip when it works. Off means the processor only.</span></label>
+        <span class="tip" aria-label="About the graphics chip and the processor" data-tip="Graphics features work if your processor has built-in graphics, or the computer has a graphics card (and Forge is allowed to use it). Graphics chip: much faster and uses less power, but bigger files. Processor only: slower, but smaller files at similar quality.">?</span>
+      </div>
+      <div class="field">
+        <label for="set-codec">Convert to</label>
+        <select id="set-codec">
+          <option value="hevc">H.265 (recommended)</option>
+          <option value="h264">H.264</option>
+          <option value="av1">AV1</option>
+          <option value="copy">Clean up tracks only</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="set-speed">Speed</label>
+        <select id="set-speed" aria-describedby="set-speed-hint">
+          <option value="veryfast">Very fast</option>
+          <option value="fast">Fast</option>
+          <option value="medium">Medium (recommended)</option>
+          <option value="slow">Slow</option>
+          <option value="veryslow">Very slow</option>
+        </select>
+        <p class="field-note" id="set-speed-hint">Slower usually means a smaller file at the same quality. If your graphics chip does not offer a speed, the nearest one it does offer is used.</p>
+      </div>
+      <div class="field">
+        <label for="set-quality">Quality</label>
+        <select id="set-quality">
+          <option value="smallest">Smallest file</option>
+          <option value="smaller">Smaller</option>
+          <option value="balanced">Balanced (recommended)</option>
+          <option value="better">Better</option>
+          <option value="best">Best</option>
+        </select>
+      </div>
+      <fieldset class="langs">
+        <legend>Audio languages to keep</legend>
+        <label class="check"><input type="checkbox" id="set-audio-all"><span>Keep every audio language</span></label>
+        <div id="set-audio-pick">
+          <p class="field-note">Only the ticked languages are kept. Languages not listed here are left out.</p>
+          <div class="conn-actions"><button type="button" class="btn btn-small" id="set-audio-every" aria-label="Select all audio languages">Select All</button><button type="button" class="btn btn-small" id="set-audio-clear" aria-label="Clear all audio language ticks">Clear All</button></div>
+          <div class="lang-list" id="set-audio-list"></div>
+        </div>
+      </fieldset>
+      <fieldset class="langs">
+        <legend>Subtitle languages to keep</legend>
+        <label class="check"><input type="checkbox" id="set-subs-all"><span>Keep every subtitle language</span></label>
+        <div id="set-subs-pick">
+          <p class="field-note">Only the ticked languages are kept. Languages not listed here are left out.</p>
+          <div class="conn-actions"><button type="button" class="btn btn-small" id="set-subs-every" aria-label="Select all subtitle languages">Select All</button><button type="button" class="btn btn-small" id="set-subs-clear" aria-label="Clear all subtitle language ticks">Clear All</button></div>
+          <div class="lang-list" id="set-subs-list"></div>
+        </div>
+      </fieldset>
+      <p class="field-note" id="set-lang-note" role="status"></p>
+      <label class="check"><input type="checkbox" id="set-pack"><span>Pack subtitle files into the video</span></label>
+      <label class="check"><input type="checkbox" id="set-level"><span>Even out volume</span></label>
+      <div class="field">
+        <label for="set-boost">Volume boost</label>
+        <select id="set-boost">
+          <option value="off">Off</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="set-subs-mode">Missing subtitles <span class="tip" data-tip="Used once Zilcho Subs is connected below. It makes subtitles from the video's sound.">?</span></label>
+        <select id="set-subs-mode">
+          <option value="off">Do not request</option>
+          <option value="now">Convert now, add a subtitle file</option>
+          <option value="first">Create first, put inside the video</option>
+        </select>
+      </div>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" id="set-rename"><span>Rename converted files</span></label>
+        <span class="tip" aria-label="About renaming" data-tip="New names show the title, resolution, source, format and your release group, for example Movie.2013.1080p.BluRay.H265-ZilchoForge. If a title cannot be read safely, the name is not changed. Restoring the original brings back the old name.">?</span>
+      </div>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" id="set-unmonitor"><span>Stop Sonarr and Radarr monitoring converted files</span></label>
+        <span class="tip" aria-label="About monitoring" data-tip="This prevents Sonarr and Radarr from downloading a replacement over a converted file. They will not fetch upgrades for it until monitoring is switched on again. Restoring the original switches it back on. Applies when a connection is set up.">?</span>
+      </div>
+      <div><button type="submit" class="btn btn-primary" id="set-save" disabled>Save Settings</button></div>
+    </form>
+
+    <section class="glass settings-box" data-group="conversion" aria-labelledby="options-h">
+      <h2 id="options-h">Conversion Options</h2>
+      <p class="muted">These apply to every conversion, including files already waiting. Changes are saved at once.</p>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" id="opt-gpu-decode" disabled><span>Let the graphics chip read the original video</span></label>
+        <span class="tip" aria-label="About graphics reading" data-tip="Uses much less processor while the graphics chip converts. It is not noticeably faster. If a video cannot be read this way, Forge does it again with the processor. The same safety checks are made.">?</span>
+      </div>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" id="opt-quality" disabled><span>Score the picture quality of each new video</span></label>
+        <span class="tip" aria-label="About quality scores" data-tip="Compares short samples of the new video with the original and shows a rating on Waiting to Delete, so you can judge before removing the old video. Adds some time to each conversion. HDR videos are not scored. A score is a guide: you can always watch both.">?</span>
+      </div>
+      <p class="field-note" id="options-note" role="status"></p>
+    </section>
+
+    <section class="glass settings-box" data-group="conversion" aria-labelledby="names-h">
+      <h2 id="names-h">Names and Video Details <span class="tip" data-tip="When Sonarr or Radarr know a file, Forge writes its title, year, ID numbers and your release group inside the new video. Videos they do not know keep their old details.">?</span></h2>
+      <form class="connection" id="names-form">
+        <div class="field">
+          <label for="name-group">Release group</label>
+          <input type="text" id="name-group" maxlength="30" autocomplete="off" spellcheck="false" aria-describedby="name-group-hint">
+          <p class="field-note" id="name-group-hint">Letters and numbers. New names end with a hyphen and this.</p>
+        </div>
+        <div class="field">
+          <label for="name-id">Add the movie ID to file names <span class="tip" data-tip="An ID in the name tells your media server exactly which movie it is. Choose the style your server reads. Names get longer.">?</span></label>
+          <select id="name-id">
+            <option value="off">Off</option>
+            <option value="jellyfin">Jellyfin and Emby style</option>
+            <option value="plex">Plex style</option>
+          </select>
+        </div>
+        <div><button type="submit" class="btn btn-small btn-primary" id="names-save" disabled>Save</button></div>
+        <p class="field-note" id="names-note" role="status"></p>
+      </form>
+      <h3>Rename Earlier Files <span class="tip" data-tip="Gives videos named by an earlier version (ending .ZilchoLabs) your current release group. Only names change. Your media server may treat a renamed video as new.">?</span></h3>
+      <div class="conn-actions">
+        <button type="button" class="btn btn-small" id="relabel-show">Show Files</button>
+        <button type="button" class="btn btn-small btn-primary" id="relabel-go" hidden>Rename Files</button>
+      </div>
+      <p class="field-note" id="relabel-note" role="status"></p>
+      <ul class="rows" id="relabel-list"></ul>
+    </section>
+
+    <section class="glass settings-box" data-group="connections" aria-labelledby="sched-h">
+      <h2 id="sched-h">Schedule <span class="tip" data-tip="New conversions and damage checks start only in the marked hours. A file already being worked on is finished.">?</span></h2>
+      <label class="check"><input type="checkbox" id="sched-on"><span>Only start work in the marked hours</span></label>
+      <p class="field-note" id="sched-time"></p>
+      <div class="conn-actions">
+        <button type="button" class="btn btn-small" id="sched-all">Select All</button>
+        <button type="button" class="btn btn-small" id="sched-none">Clear All</button>
+        <button type="button" class="btn btn-small btn-primary" id="sched-save" disabled>Save Schedule</button>
+      </div>
+      <div class="week" id="sched-grid" role="group" aria-label="Allowed hours for each day"></div>
+      <p class="field-note" id="sched-note" role="status"></p>
+    </section>
+
+    <section class="glass settings-box" data-group="connections" aria-labelledby="subs-h">
+      <h2 id="subs-h">Zilcho Subs <span class="tip" data-tip="Connect Zilcho Subs so Forge can ask it for missing subtitles. In Zilcho Subs, open Settings and create an API key. The key is stored on your server and never shown again.">?</span></h2>
+      <form class="connection" id="subs-form">
+        <div class="field">
+          <label for="subs-url">Address</label>
+          <input type="text" inputmode="url" id="subs-url" placeholder="192.168.1.10:8765" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="subs-key">API key</label>
+          <input type="password" id="subs-key" autocomplete="new-password">
+          <p class="field-note" id="subs-hint"></p>
+        </div>
+        <fieldset class="langs">
+          <legend>Subtitle languages to get</legend>
+          <div class="lang-list" id="subs-langs"></div>
+        </fieldset>
+        <div class="conn-actions">
+          <button type="button" class="btn btn-small" id="subs-test">Test Connection</button>
+          <button type="submit" class="btn btn-small btn-primary">Save</button>
+          <button type="button" class="btn btn-small btn-danger" id="subs-remove" hidden>Remove</button>
+        </div>
+        <p class="field-note" id="subs-status" role="status"></p>
+      </form>
+    </section>
+
+    <section class="glass settings-box" data-group="connections" aria-labelledby="notify-h">
+      <h2 id="notify-h">Notifications <span class="tip" data-tip="Forge can tell you when files are ready to check, when a conversion fails, when the queue finishes, when the waiting folder's drive is low on space and when a connection stops working. Passwords and service addresses are stored on your server and never shown again.">?</span></h2>
+      <form class="connection" id="mail-form">
+        <h3>Email Setup</h3>
+        <p class="field-note super-note" hidden>Only the super admin can change this, because password links depend on it.</p>
+        <fieldset class="plain-set" data-super>
+        <div class="field"><label for="mail-host">Mail server</label><input type="text" id="mail-host" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label for="mail-port">Port</label><input type="number" id="mail-port" min="1" max="65535" inputmode="numeric"></div>
+        <div class="field"><label for="mail-user">Your email address (username)</label><input type="text" id="mail-user" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label for="mail-password">App password</label><input type="password" id="mail-password" autocomplete="new-password"></div>
+        <p class="field-note">For Google, create an app password in your Google account and enter it here.</p>
+        <div class="field"><label for="mail-from">Send from (leave empty to use your email address)</label><input type="text" id="mail-from" autocomplete="off" spellcheck="false"></div>
+        <div class="conn-actions">
+          <button type="submit" class="btn btn-primary btn-small">Save Email</button>
+          <button type="button" class="btn btn-small" id="mail-test">Send Test</button>
+        </div>
+        </fieldset>
+        <p class="field-note" id="mail-status" role="status"></p>
+      </form>
+      <h3>Who Gets Told</h3>
+      <div id="notify-list"></div>
+      <div><button type="button" class="btn btn-small" id="notify-add">Add Person or Service</button></div>
+    </section>
+
+    <section class="glass settings-box" data-group="connections" aria-labelledby="media-h">
+      <h2 id="media-h">Media Servers <span class="tip" data-tip="Forge starts no new conversion while something is playing or paused on a connected server, unless you switch on converting while something else plays. A file being watched is never replaced. If a server cannot be reached, conversions continue. Keys are stored on your server and never shown again.">?</span></h2>
+      <p class="field-note">Jellyfin and Emby: create an API key in the server's dashboard. Plex: use your Plex token. Emby and Plex support has not yet been tried on a real server.</p>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" id="opt-while-watching" disabled><span>Keep converting while something else is playing</span></label>
+        <span class="tip" aria-label="About converting while something plays" data-tip="Only the file being watched or paused waits. If you press play on a file during its conversion, the new video is made but replaces the old one after you stop, and the queue waits for it. If a server does not say which file is playing, Forge waits. Converting can make playback stutter on a small server.">?</span>
+      </div>
+      <p class="field-note" id="watching-note" role="status"></p>
+      <div id="media-forms"></div>
+    </section>
+
+    <section class="glass settings-box" data-group="connections" aria-labelledby="conn-h">
+      <h2 id="conn-h">Sonarr and Radarr <span class="tip" data-tip="Connect Sonarr and Radarr so Forge can tell them when a file has changed. Each app shows its API key under Settings, then General. The key is stored on your server and is never shown again.">?</span></h2>
+      <p class="field-note" id="conn-pending" role="status"></p>
+      <form class="connection" id="conn-sonarr" data-app="sonarr">
+        <h3>Sonarr</h3>
+        <div class="field">
+          <label for="conn-sonarr-url">Address</label>
+          <input type="text" inputmode="url" id="conn-sonarr-url" placeholder="192.168.1.10:8989" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="conn-sonarr-key">API key</label>
+          <input type="password" id="conn-sonarr-key" autocomplete="new-password">
+          <p class="field-note" id="conn-sonarr-hint"></p>
+        </div>
+        <div class="conn-actions">
+          <button type="button" class="btn btn-small" id="conn-sonarr-test">Test Connection</button>
+          <button type="submit" class="btn btn-small btn-primary">Save</button>
+          <button type="button" class="btn btn-small btn-danger" id="conn-sonarr-remove" hidden>Remove</button>
+        </div>
+        <p class="field-note" id="conn-sonarr-status" role="status"></p>
+      </form>
+      <form class="connection" id="conn-radarr" data-app="radarr">
+        <h3>Radarr</h3>
+        <div class="field">
+          <label for="conn-radarr-url">Address</label>
+          <input type="text" inputmode="url" id="conn-radarr-url" placeholder="192.168.1.10:7878" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="conn-radarr-key">API key</label>
+          <input type="password" id="conn-radarr-key" autocomplete="new-password">
+          <p class="field-note" id="conn-radarr-hint"></p>
+        </div>
+        <div class="conn-actions">
+          <button type="button" class="btn btn-small" id="conn-radarr-test">Test Connection</button>
+          <button type="submit" class="btn btn-small btn-primary">Save</button>
+          <button type="button" class="btn btn-small btn-danger" id="conn-radarr-remove" hidden>Remove</button>
+        </div>
+        <p class="field-note" id="conn-radarr-status" role="status"></p>
+      </form>
+    </section>
+
+    <section class="glass settings-box" data-group="server" aria-labelledby="server-h">
+      <h2 id="server-h">Library and Hardware</h2>
+      <ul class="plain" id="settings-roots"></ul>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" id="opt-auto-scan" disabled><span>Look for new videos every 15 minutes</span></label>
+        <span class="tip" aria-label="About looking for new videos" data-tip="Forge also reads a folder's new videos whenever you open it. Finding a video never converts it: only you or your Rules do that.">?</span>
+      </div>
+      <p class="field-note" id="auto-scan-note" role="status"></p>
+      <p class="muted" id="settings-misc"></p>
+      <h3>Your Computer</h3>
+      <p class="hw-banner" id="settings-hw-wait" hidden>Checking your hardware...</p>
+      <ul class="plain" id="computer-list"></ul>
+      <h3>Available Converters <span class="tip" data-tip="Converting video is heavy work. Some computers have a graphics chip that can do it much faster. A tick means we found it and it works. A cross means it is missing or not usable here, and the reason is shown.">?</span></h3>
+      <ul class="hw-list" id="hw-list"></ul>
+      <p class="note" id="av1-note"></p>
+      <div class="recommend" id="recommend" hidden>
+        <h3>Recommended Setup</h3>
+        <p class="range-value" id="recommend-text"></p>
+        <p class="muted" id="recommend-why"></p>
+        <div><button type="button" class="btn btn-ghost btn-small" id="recommend-fill">Use These Settings</button></div>
+        <p class="field-note" id="recommend-note" role="status"></p>
+      </div>
+    </section>
+  </div>
+</section>
+
+<section id="panel-account" class="settings" role="tabpanel" aria-labelledby="tab-account" hidden>
+  <div id="account-main" class="settings-grid" tabindex="-1">
+    <section class="glass settings-box" aria-labelledby="me-h">
+      <h2 id="me-h">My Account</h2>
+      <p class="field-note" id="me-who"></p>
+      <form class="connection" id="me-profile" novalidate>
+        <div class="field"><label for="me-name">Name</label><input type="text" id="me-name" autocomplete="name" maxlength="60"></div>
+        <div class="field"><label for="me-email">Email</label><input type="email" id="me-email" autocomplete="email" autocapitalize="none"></div>
+        <div class="field"><label for="me-profile-password">Current password (only needed to change your email)</label><input type="password" id="me-profile-password" autocomplete="current-password"></div>
+        <h3>My Alerts</h3>
+        <div class="notify-events" id="me-events"></div>
+        <p class="field-note" id="me-alert-note"></p>
+        <div class="conn-actions"><button type="submit" class="btn btn-primary btn-small">Save</button></div>
+        <p class="field-note" id="me-profile-status" role="status"></p>
+      </form>
+    </section>
+
+    <section class="glass settings-box" aria-labelledby="me-password-h">
+      <h2 id="me-password-h">Password</h2>
+      <form class="connection" id="me-password-form" novalidate>
+        <div class="field"><label for="me-current">Current password</label><input type="password" id="me-current" autocomplete="current-password"></div>
+        <div class="field"><label for="me-new">New password (at least 8 characters; 12+ recommended)</label><input type="password" id="me-new" autocomplete="new-password"></div>
+        <div class="pw-meter" id="me-pw-meter"></div>
+        <div class="field"><label for="me-again">New password again</label><input type="password" id="me-again" autocomplete="new-password"></div>
+        <div class="conn-actions"><button type="submit" class="btn btn-primary btn-small">Change Password</button></div>
+        <p class="field-note" id="me-password-status" role="status"></p>
+      </form>
+    </section>
+
+    <section class="glass settings-box" aria-labelledby="me-codes-h">
+      <h2 id="me-codes-h">Two-Step Codes <span class="tip" data-tip="After your password, you type a 6-digit code from an authenticator app on your phone. It protects your account even if your password gets out.">?</span></h2>
+      <p class="field-note" id="me-codes-state"></p>
+      <div class="field"><label for="me-codes-password">Your password</label><input type="password" id="me-codes-password" autocomplete="current-password"></div>
+      <div class="conn-actions">
+        <button type="button" class="btn btn-primary btn-small" id="me-codes-start">Set Up</button>
+        <button type="button" class="btn btn-small" id="me-codes-new" hidden>New Backup Codes</button>
+        <button type="button" class="btn btn-small btn-danger" id="me-codes-off" hidden>Turn Off</button>
+      </div>
+      <div id="me-codes-setup" hidden>
+        <p class="field-note">Scan this picture with your authenticator app, or type the key into it. Then enter the 6-digit code it shows.</p>
+        <img class="qr" id="me-codes-qr" alt="Picture to scan with your authenticator app">
+        <p class="secret-key" id="me-codes-key"></p>
+        <form class="connection" id="me-codes-confirm" novalidate>
+          <div class="field"><label for="me-codes-value">6-digit code</label><input type="text" id="me-codes-value" autocomplete="one-time-code" inputmode="numeric"></div>
+          <div class="conn-actions"><button type="submit" class="btn btn-primary btn-small">Turn On</button></div>
+        </form>
+      </div>
+      <p class="field-note" id="me-codes-status" role="status"></p>
+    </section>
+
+    <section class="glass settings-box" aria-labelledby="me-devices-h">
+      <h2 id="me-devices-h">Sign Out</h2>
+      <p class="field-note">This device stays signed in for 30 days after you last use it.</p>
+      <div class="conn-actions">
+        <button type="button" class="btn btn-small" id="me-sign-out">Sign Out</button>
+        <button type="button" class="btn btn-small" id="me-sign-out-others">Sign Out My Other Devices</button>
+      </div>
+      <p class="field-note" id="me-devices-status" role="status"></p>
+    </section>
+  </div>
+</section>
+
+<dialog id="account-ask" class="dialog glass" aria-labelledby="account-ask-h">
+  <form method="dialog">
+    <h2 id="account-ask-h"></h2>
+    <p class="confirm-text" id="account-ask-text"></p>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" value="cancel">Cancel</button>
+      <button class="btn btn-primary" value="go" id="account-ask-go">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="secret-dialog" class="dialog glass" aria-labelledby="secret-h">
+  <form method="dialog">
+    <h2 id="secret-h"></h2>
+    <p class="confirm-text" id="secret-text"></p>
+    <pre class="secret-key" id="secret-value"></pre>
+    <p class="field-note" id="secret-copied" role="status"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="secret-copy">Copy</button>
+      <button class="btn btn-primary" value="done">Done</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirm-dialog" class="dialog glass" aria-labelledby="confirm-h">
+  <form method="dialog">
+    <h2 id="confirm-h">Start Converting?</h2>
+    <p class="confirm-text" id="confirm-text"></p>
+    <ul class="plain" id="confirm-notes"></ul>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" value="cancel">Cancel</button>
+      <button class="btn btn-primary" value="go" id="confirm-go">Start Converting</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="review-dialog" class="dialog glass" aria-labelledby="review-dialog-h">
+  <form method="dialog">
+    <h2 id="review-dialog-h"></h2>
+    <p class="confirm-text" id="review-dialog-text"></p>
+    <p class="muted" id="review-dialog-more"></p>
+    <label class="check" id="review-dialog-check-row" hidden>
+      <input type="checkbox" id="review-dialog-check">
+      <span id="review-dialog-check-label"></span>
+      <span class="tip" id="review-dialog-tip" data-tip="">?</span>
+    </label>
+    <div class="dialog-actions">
+      <button class="btn btn-ghost" value="cancel" id="review-dialog-cancel">Cancel</button>
+      <button class="btn" value="go" id="review-dialog-go">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="compare-dialog" class="dialog compare-dialog glass" aria-labelledby="compare-h">
+  <h2 id="compare-h">Compare</h2>
+  <p class="muted" id="compare-name"></p>
+  <div class="compare-toolbar">
+    <div class="compare-moments" id="compare-moments" role="group" aria-label="Moment in the video"></div>
+    <div class="compare-modes" role="group" aria-label="Picture view">
+      <button type="button" class="btn btn-small" id="compare-mode-slider" aria-pressed="true">Slider</button>
+      <button type="button" class="btn btn-small" id="compare-mode-side" aria-pressed="false">Side by Side</button>
+    </div>
+  </div>
+  <p class="field-note" id="compare-note" role="status"></p>
+  <div class="compare-stage" id="compare-stage" hidden>
+    <div class="compare-pane compare-pane-new">
+      <img id="compare-new" alt="The new video at this moment" draggable="false">
+      <span class="compare-tag right">New</span>
+    </div>
+    <div class="compare-pane compare-pane-orig">
+      <img id="compare-original" alt="The original video at this moment" draggable="false">
+      <span class="compare-tag left">Original</span>
+    </div>
+    <span class="compare-line" id="compare-line" aria-hidden="true"><span class="compare-handle">‹ ›</span></span>
+    <input type="range" class="compare-overlay-slider" id="compare-slider" min="0" max="100" value="50" aria-label="Drag across the picture to compare: original on the left, new on the right">
+  </div>
+  <div class="conn-actions"><button type="button" class="btn btn-small" id="compare-clip">Make 10-Second Clips</button></div>
+  <div class="compare-clips" id="compare-clips" hidden>
+    <figure><video id="clip-original" controls playsinline muted preload="auto"></video><figcaption>Original</figcaption></figure>
+    <figure><video id="clip-new" controls playsinline muted preload="auto"></video><figcaption>New</figcaption></figure>
+    <button type="button" class="btn btn-small" id="clip-both">Play Both</button>
+  </div>
+  <div class="dialog-actions"><button type="button" class="btn btn-ghost" id="compare-close">Close</button></div>
+</dialog>
+
+<dialog id="sample-dialog" class="dialog compare-dialog glass" aria-labelledby="sample-h">
+  <h2 id="sample-h">Try First</h2>
+  <p class="muted" id="sample-name"></p>
+  <ul class="plain" id="sample-notes"></ul>
+  <p class="field-note" id="sample-note" role="status"></p>
+  <progress id="sample-progress" max="100" value="0" aria-label="Making the samples"></progress>
+  <div id="sample-result" hidden>
+    <dl class="sample-sizes">
+      <div><dt>Now</dt><dd id="sample-now"></dd></div>
+      <div><dt>Expected (estimate)</dt><dd id="sample-expected"></dd></div>
+    </dl>
+    <p id="sample-saving"></p>
+    <p class="muted" id="sample-score"></p>
+    <div class="compare-toolbar">
+      <div class="compare-moments" id="sample-moments" role="group" aria-label="Sample to look at"></div>
+      <div class="compare-modes" role="group" aria-label="Picture view">
+        <button type="button" class="btn btn-small" id="sample-mode-slider" aria-pressed="true">Slider</button>
+        <button type="button" class="btn btn-small" id="sample-mode-side" aria-pressed="false">Side by Side</button>
+      </div>
+    </div>
+    <p class="field-note" id="sample-picture-note" role="status"></p>
+    <div class="compare-stage" id="sample-stage" hidden>
+      <div class="compare-pane compare-pane-new">
+        <img id="sample-new" alt="The new video in this sample" draggable="false">
+        <span class="compare-tag right">New</span>
+      </div>
+      <div class="compare-pane compare-pane-orig">
+        <img id="sample-original" alt="The original video in this sample" draggable="false">
+        <span class="compare-tag left">Original</span>
+      </div>
+      <span class="compare-line" id="sample-line" aria-hidden="true"><span class="compare-handle">‹ ›</span></span>
+      <input type="range" class="compare-overlay-slider" id="sample-slider" min="0" max="100" value="50" aria-label="Drag across the picture to compare: original on the left, new on the right">
+    </div>
+    <div class="conn-actions"><button type="button" class="btn btn-small" id="sample-clip">Make 10-Second Clips</button></div>
+    <div class="compare-clips" id="sample-clips" hidden>
+      <figure><video id="sample-clip-original" controls playsinline muted preload="auto"></video><figcaption>Original</figcaption></figure>
+      <figure><video id="sample-clip-new" controls playsinline muted preload="auto"></video><figcaption>New</figcaption></figure>
+      <button type="button" class="btn btn-small" id="sample-both">Play Both</button>
+    </div>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" class="btn btn-ghost" id="sample-cancel">Cancel</button>
+    <button type="button" class="btn btn-ghost" id="sample-change" hidden>Change Settings</button>
+    <button type="button" class="btn btn-ghost" id="sample-close">Close</button>
+    <button type="button" class="btn btn-primary" id="sample-convert" hidden>Convert With These Settings</button>
+  </div>
+</dialog>
+
+<dialog id="about-dialog" class="dialog about-dialog glass" aria-labelledby="about-h">
+  <h2 id="about-h">About &amp; Licences</h2>
+  <p class="muted" id="about-version">Zilcho Forge Media v__VERSION__ · Zilcho Labs</p>
+  <p class="about-summary" id="about-summary">Zilcho Forge Media is free software licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later). Loading licence details...</p>
+  <details class="about-details" open>
+    <summary>Third-Party Notices &amp; Credits</summary>
+    <pre class="about-text" id="about-notices"></pre>
+  </details>
+  <details class="about-details">
+    <summary>Video Engine (FFmpeg)</summary>
+    <pre class="about-text" id="about-ffmpeg"></pre>
+  </details>
+  <details class="about-details">
+    <summary>GNU General Public License v3.0</summary>
+    <pre class="about-text" id="about-license"></pre>
+  </details>
+  <div class="dialog-actions"><button type="button" class="btn btn-ghost" id="about-close">Close</button></div>
+</dialog>
+
+<footer class="foot"><span>Zilcho Forge Media v__VERSION__</span> <span aria-hidden="true">·</span> <button type="button" class="foot-link" id="about-btn">About &amp; Licences</button></footer>
+
+<div class="toasts" id="toasts" role="status" aria-live="polite" aria-label="Messages"></div>
+</body>
+</html>

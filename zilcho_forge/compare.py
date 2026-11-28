@@ -1,0 +1,156 @@
+"""Pictures and short clips for comparing a waiting original with its new video.
+
+Everything made here is a temporary copy under the temp folder. The two videos are only read.
+"""
+import logging
+import shutil
+import threading
+from pathlib import Path
+
+from . import quality
+from .probe import ProbeError, probe
+from .runner import run_ffmpeg
+
+log = logging.getLogger(__name__)
+
+MOMENTS = (0.1, 0.3, 0.5, 0.7, 0.9)
+CLIP_S = 10
+SIDES = ("original", "new")
+KINDS = ("png", "mp4")
+# HDR pictures look grey and flat on a normal screen without this; the result is approximate
+_HDR = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+        "zscale=t=bt709:m=bt709:r=tv")
+
+
+class CompareError(Exception):
+    """A plain-words reason shown to the user."""
+
+
+class Comparer:
+    def __init__(self, temp_dir: Path, review):
+        self._root = Path(temp_dir) / "compare"
+        self._review = review
+        self._lock = threading.RLock()  # one piece of work at a time
+        self._open: dict[int, dict] = {}
+
+    def wipe(self) -> None:
+        """Remove every temporary copy (at start-up)."""
+        with self._lock:
+            self._open.clear()
+            shutil.rmtree(self._root, ignore_errors=True)
+
+    def close(self, item_id: int) -> None:
+        with self._lock:
+            self._open.pop(item_id, None)
+            shutil.rmtree(self._root / str(int(item_id)), ignore_errors=True)
+
+    def open(self, item_id: int) -> dict:
+        with self._lock:
+            self.close(item_id)
+            original, new = self._files(item_id)
+            try:
+                info = probe(new)
+            except (ProbeError, OSError):
+                raise CompareError("The new video could not be read.") from None
+            if not info.duration_s > 0:
+                raise CompareError("The length of this video could not be read.")
+            moments = [round(info.duration_s * p, 3) for p in MOMENTS]
+            self._open[item_id] = {"moments": moments, "offsets": {},
+                                   "hdr": info.hdr or info.dolby_vision,
+                                   "files": (original, new)}
+            return {"moments": [{"index": n, "seconds": s} for n, s in enumerate(moments)],
+                    "hdr": self._open[item_id]["hdr"], "clip_seconds": CLIP_S}
+
+    def _files(self, item_id: int) -> tuple[Path, Path]:
+        """The original and new video of an item that is really waiting."""
+        original, new, problem = self._review.files(item_id)
+        if problem:
+            raise CompareError(problem)
+        return original, new
+
+    def _session(self, item_id: int, index: int) -> dict:
+        session = self._open.get(item_id)
+        if session is None or not 0 <= index < len(session["moments"]):
+            raise CompareError("Open the comparison again.")
+        if self._files(item_id) != session["files"]:
+            raise CompareError("These videos changed. Open the comparison again.")
+        return session
+
+    def path(self, item_id: int, index: int, side: str, kind: str) -> Path:
+        """A still picture (made when first asked for) or a clip made earlier."""
+        if side not in SIDES or kind not in KINDS:
+            raise CompareError("That picture is not available.")
+        with self._lock:
+            session = self._session(item_id, index)
+            out = self._root / str(int(item_id)) / f"{index}-{side}.{kind}"
+            if not out.is_file():
+                if kind != "png":
+                    raise CompareError("Make the clip first.")
+                self._make(session, index, side, out)
+            return out
+
+    def clip(self, item_id: int, index: int) -> None:
+        with self._lock:
+            session = self._session(item_id, index)
+            for side in SIDES:
+                out = self._root / str(int(item_id)) / f"{index}-{side}.mp4"
+                if not out.is_file():
+                    self._make(session, index, side, out)
+
+    def _make(self, session: dict, index: int, side: str, out: Path) -> None:
+        original, new = session["files"]
+        start = session["moments"][index]
+        skip = skip_frames(session["offsets"], index, original, new, start, side)
+        make_copy(session["files"][SIDES.index(side)], start, skip, session["hdr"], out)
+
+
+def skip_frames(offsets: dict, index: int, original: Path, new: Path, start: float,
+                side: str, should_cancel=None) -> int:
+    """Frames to drop from this side so both show the same picture. `offsets` remembers what
+    was found for each moment."""
+    if index not in offsets:
+        try:
+            found = quality.best_offset(new, original, start, should_cancel)
+            if should_cancel and should_cancel():
+                return 0  # not remembered: nothing was really measured
+            offsets[index] = found or 0
+        except OSError:  # no comparing tool: take both as they are
+            offsets[index] = 0
+    return max(0, offsets[index] if side == "new" else -offsets[index])
+
+
+def make_copy(source: Path, start: float, skip: int, hdr: bool, out: Path,
+              should_cancel=None) -> None:
+    """A still picture (.png) or short clip (.mp4) of `source` from `start` seconds."""
+    clip = out.suffix == ".mp4"
+    chain = [f"trim=start_frame={skip}", "setpts=PTS-STARTPTS"]
+    if clip:
+        chain.append("scale='min(1280,iw)':-2")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_name("part-" + out.name)
+    # without the HDR step if this ffmpeg cannot do it: a flat picture beats none
+    for extra in ([[_HDR], []] if hdr else [[]]):
+        filters = ",".join([*chain, *extra, "format=yuv420p" if clip else "format=rgb24"])
+        cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-v", "error",
+               "-ss", f"{start:.3f}"]
+        if clip:
+            cmd += ["-t", str(CLIP_S + 1)]
+        cmd += ["-i", str(source), "-map", "0:V:0", "-vf", filters]
+        if clip:
+            cmd += ["-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                    "-c:a", "aac", "-ac", "2", "-t", str(CLIP_S), "-movflags", "+faststart"]
+        else:
+            cmd += ["-frames:v", "1"]
+        try:
+            done = run_ffmpeg([*cmd, str(part)], 0, should_cancel=should_cancel,
+                              timeout=600)
+        except OSError:
+            done = None
+        if done and done.returncode == 0 and part.is_file() and part.stat().st_size:
+            part.replace(out)
+            return
+        log.info("compare: %s", done.stderr[-400:] if done else "ffmpeg did not start")
+        part.unlink(missing_ok=True)
+        if should_cancel and should_cancel():
+            break
+    raise CompareError("That part of the video could not be prepared.")
