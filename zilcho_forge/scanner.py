@@ -66,8 +66,7 @@ def refresh_folder(folder: Path, db: Database, limit: int = FOLDER_LIMIT) -> Non
     """Bring the videos directly in one folder up to date, as it is opened. Files with a
     job are never removed; at most `limit` files are read, the rest on a later visit."""
     folder = Path(folder)
-    base = folder.as_posix().rstrip("/")
-    known = {r.path for r in db.files_under(folder) if "/" not in r.path[len(base) + 1:]}
+    known = db.direct_file_paths(folder)
     try:
         with os.scandir(folder) as entries:
             found = sorted((e for e in entries if _is_candidate(e.name) and e.is_file()),
@@ -79,15 +78,17 @@ def refresh_folder(folder: Path, db: Database, limit: int = FOLDER_LIMIT) -> Non
         path = folder / entry.name
         seen.add(path.as_posix())
         try:
-            st = path.stat()
+            st = entry.stat()
         except OSError:
             continue
         if read >= limit or time.time() - st.st_mtime < SETTLE_S:
             continue
         if _read(path, st, db) != "skipped":
             read += 1
-    for gone in known - seen - db.active_job_paths():
-        db.delete_file(gone)
+    missing = known - seen
+    if missing:
+        for gone in missing - db.active_job_paths():
+            db.delete_file(gone)
 
 
 def scan(root: Path, db: Database, on_progress: Callable[[str], None] | None = None,

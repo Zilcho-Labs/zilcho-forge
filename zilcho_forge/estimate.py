@@ -57,6 +57,7 @@ def record(db: Database, source: FileRow | None, options: ConvertOptions, codec:
 class Estimator:
     def __init__(self, results: list[dict]):
         self._groups: dict[tuple, list[dict]] = {}
+        self._cache: dict[tuple, tuple[float | None, float, float, int]] = {}
         for r in results:
             if r["source_family"] not in TYPICAL or r["quality"] not in QUALITY_FACTORS:
                 continue
@@ -70,6 +71,30 @@ class Estimator:
         return [(family, target, quality, speed, chip), (family, target, quality),
                 (family, target)]
 
+    def _model(self, family: str, target: str, speed: str | None, quality: str,
+               chip: bool) -> tuple[float | None, float, float, int]:
+        ck = (family, target, speed, quality, chip)
+        hit = self._cache.get(ck)
+        if hit is not None:
+            return hit
+        used = []
+        for key in self._keys(family, target, quality, speed, chip):
+            if len(self._groups.get(key, ())) >= ENOUGH:
+                used = self._groups[key]
+                break
+        if used:
+            # each result as it would be for a middling video at this quality
+            level = statistics.median(
+                r["ratio"] / _bulk(r["density"], family)
+                * QUALITY_FACTORS[quality] / QUALITY_FACTORS[r["quality"]] for r in used)
+            weight = len(used) / (len(used) + 5)
+            spread = 0.30 * (1 - weight) + 0.08
+            hit = (level, weight, spread, len(used))
+        else:
+            hit = (None, 0.0, 0.38, 0)
+        self._cache[ck] = hit
+        return hit
+
     def file(self, row: FileRow, target: str, speed: str | None, quality: str,
              chip: bool) -> tuple[int, float, int]:
         """(expected bytes, how uncertain as a share, own results used)."""
@@ -82,18 +107,7 @@ class Estimator:
         bits = density(row)
         factor = _bulk(bits, family) if bits is not None else 1.0
         ratio = base * factor
-        used = []
-        for key in self._keys(family, target, quality, speed, chip):
-            if len(self._groups.get(key, ())) >= ENOUGH:
-                used = self._groups[key]
-                break
-        weight = 0.0
-        if used:
-            # each result as it would be for a middling video at this quality
-            level = statistics.median(
-                r["ratio"] / _bulk(r["density"], family)
-                * QUALITY_FACTORS[quality] / QUALITY_FACTORS[r["quality"]] for r in used)
-            weight = len(used) / (len(used) + 5)
+        level, weight, spread, count = self._model(family, target, speed, quality, chip)
+        if level is not None:
             ratio = weight * level * factor + (1 - weight) * ratio
-        spread = 0.30 * (1 - weight) + 0.08
-        return min(int(round(current * ratio)), current), spread, len(used)
+        return min(int(round(current * ratio)), current), spread, count

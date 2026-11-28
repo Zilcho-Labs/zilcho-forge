@@ -4,6 +4,10 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.0.1 (November 28, 2026)
+
+- **Much faster folder browsing on large libraries.** Opening folders now uses indexed database range lookups, skips loading nested subfolders during folder refresh, skips unpacking audio/subtitle track lists for the folder grid, and caches size-estimate curves across files.
+
 ## 1.0.0 (November 28, 2026)
 
 - **First public release for Unraid Community Applications.**

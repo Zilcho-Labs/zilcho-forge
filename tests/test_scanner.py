@@ -360,3 +360,31 @@ def test_a_file_that_changes_during_the_probe_is_not_recorded(tmp_path, monkeypa
     after = db.get(p)
     assert (after.size_bytes, after.mtime, after.state) == (before.size_bytes, before.mtime, "done")
     assert (result.skipped, result.errors) == (1, 0)
+
+
+def test_files_under_fast_range_and_direct_paths():
+    from pathlib import Path
+    from zilcho_forge.probe import MediaInfo, Track
+
+    def info(p):
+        return MediaInfo(Path(p), 100, 1.0, "h264", 10.0, 1920, 1080, 8, False, False, 1, 0, 1,
+                         [Track(1, "audio", "aac", "eng", 2, False, True, "")])
+
+    db = Database(":memory:")
+    for p in ("/media/top.mkv", "/media/movies/a.mkv", "/media/movies/sub/b.mkv",
+              "/media0/other.mkv", "/media-old/other.mkv", "/media_x/other.mkv"):
+        db.upsert_file(info(p), mtime=1.0)
+
+    full = db.files_under("/media")
+    fast = db.files_under("/media", with_tracks=False)
+    assert [r.path for r in full] == ["/media/movies/a.mkv", "/media/movies/sub/b.mkv", "/media/top.mkv"]
+    assert [r.path for r in fast] == [r.path for r in full]
+    assert all(r.tracks is not None for r in full)
+    assert all(r.tracks is None for r in fast)
+    assert [(r.size_bytes, r.video_codec, r.width, r.height, r.hdr) for r in fast] == [
+        (r.size_bytes, r.video_codec, r.width, r.height, r.hdr) for r in full]
+
+    assert db.direct_file_paths("/media") == {"/media/top.mkv"}
+    assert db.direct_file_paths("/media/movies") == {"/media/movies/a.mkv"}
+    assert db.direct_file_paths("/media/movies/sub") == {"/media/movies/sub/b.mkv"}
+    assert db.direct_file_paths("/media0") == {"/media0/other.mkv"}

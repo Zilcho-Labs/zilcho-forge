@@ -589,8 +589,8 @@ def build_router(state) -> APIRouter:
         figure = viewer(target, mode, quality, speed)
         db = state.db
         if path is None or path == "":
-            folders = [folder_entry(r.name or r.as_posix(), r, db.files_under(r), target,
-                                    figure) for r in roots()]
+            folders = [folder_entry(r.name or r.as_posix(), r, db.files_under(r, with_tracks=False),
+                                    target, figure) for r in roots()]
             return {"path": None, "parent": None, "folders": folders, "files": [],
                     "total_files": 0, "truncated": False}
 
@@ -600,7 +600,7 @@ def build_router(state) -> APIRouter:
         base = here.as_posix().rstrip("/")
         if not in_review(here):
             scanner.refresh_folder(here, db)  # what arrived since the last scan
-        rows = db.files_under(here)
+        rows = db.files_under(here, with_tracks=False)
         direct: list[FileRow] = []
         by_child: dict[str, list[FileRow]] = {}
         for r in rows:

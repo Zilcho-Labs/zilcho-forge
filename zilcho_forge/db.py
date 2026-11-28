@@ -338,12 +338,25 @@ def _tracks(text: str | None) -> list[Track] | None:
         return None
 
 
+_FILE_COLS_NO_TRACKS = (
+    "path, size_bytes, mtime, video_codec, duration_s, width, height, bit_depth, "
+    "hdr, dolby_vision, audio_tracks, subtitle_tracks, nlink, state, fail_reason"
+)
+
+
 def _row(r: sqlite3.Row) -> FileRow:
     d = dict(r)
     d["hdr"] = bool(d["hdr"])
     d["dolby_vision"] = bool(d["dolby_vision"])
     d["tracks"] = _tracks(d.get("tracks"))
     return FileRow(**d)
+
+
+def _row_no_tracks(r: sqlite3.Row) -> FileRow:
+    return FileRow(
+        r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7],
+        bool(r[8]), bool(r[9]), r[10], r[11], r[12], r[13], r[14], None,
+    )
 
 
 class Database:
@@ -468,13 +481,27 @@ class Database:
                 "SELECT * FROM files WHERE path=?", (_key(path),)).fetchone()
         return _row(r) if r else None
 
-    def files_under(self, prefix: Path | str) -> list[FileRow]:
+    def files_under(self, prefix: Path | str, *, with_tracks: bool = True) -> list[FileRow]:
         base = _key(prefix).rstrip("/")
+        lo, hi = base + "/", base + "0"
+        cols = "*" if with_tracks else _FILE_COLS_NO_TRACKS
         with self._lock:
             rs = self._conn.execute(
-                "SELECT * FROM files WHERE path=? OR substr(path, 1, ?) = ? ORDER BY path",
-                (base, len(base) + 1, base + "/")).fetchall()
-        return [_row(r) for r in rs]
+                f"SELECT {cols} FROM files WHERE path=? OR (path >= ? AND path < ?) ORDER BY path",
+                (base, lo, hi)).fetchall()
+        return [_row(r) for r in rs] if with_tracks else [_row_no_tracks(r) for r in rs]
+
+    def direct_file_paths(self, prefix: Path | str) -> set[str]:
+        """Paths of files directly inside `prefix` (not in subfolders)."""
+        base = _key(prefix).rstrip("/")
+        lo, hi = base + "/", base + "0"
+        offset = len(lo) + 1  # SQLite substr() is 1-based
+        with self._lock:
+            rs = self._conn.execute(
+                "SELECT path FROM files WHERE path >= ? AND path < ? "
+                "AND instr(substr(path, ?), '/') = 0",
+                (lo, hi, offset)).fetchall()
+        return {r[0] for r in rs}
 
     def paths_matching(self, names: list[str], folders: list[str]) -> list[str]:
         """Library paths with one of these file names, or inside a folder of one of these
