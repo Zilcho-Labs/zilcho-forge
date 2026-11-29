@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, fields
 
 SPEEDS = ("veryfast", "fast", "medium", "slow", "veryslow")
 QUALITIES = ("smallest", "smaller", "balanced", "better", "best")
-BOOSTS = {"off": 0, "low": 3, "medium": 6, "high": 9}  # extra loudness in dB
+BOOSTS = {"off": 0, "auto": 0, "low": 3, "medium": 6, "high": 9}  # extra loudness in dB ("auto" measures first)
 # subtitles from Zilcho Subs: not at all, after converting, or before (packed inside)
 SUBS = ("off", "now", "first")
 

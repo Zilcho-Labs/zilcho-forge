@@ -95,7 +95,7 @@
           <option value="hevc">H.265 (recommended)</option>
           <option value="h264">H.264</option>
           <option value="av1">AV1</option>
-          <option value="copy">Clean up tracks only</option>
+          <option value="copy">Audio &amp; tracks only (keep video)</option>
         </select>
         <p class="field-note" id="codec-note"></p>
       </div>
@@ -170,12 +170,13 @@
               <label for="boost-pick">Volume boost</label>
               <select id="boost-pick" aria-describedby="sound-note">
                 <option value="off">Off</option>
+                <option value="auto">Auto (boost quiet audio)</option>
                 <option value="low">Low</option>
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
               </select>
             </div>
-            <p class="field-note" id="sound-note">The original sound stays. An extra sound track with the change is added and plays first. Surround extras such as Atmos stay only on the original track.</p>
+            <p class="field-note" id="sound-note">The original sound stays. Auto checks 5 clips across the video and only adds a boosted track when the audio is quiet. Surround extras such as Atmos stay only on the original track.</p>
           </fieldset>
         </div>
       </details>
@@ -189,7 +190,7 @@
         <h2 id="folders-h">Folders</h2>
         <input type="search" class="folder-search" id="folder-search" placeholder="Filter folders..." aria-label="Filter folders and files by name" autocomplete="off" spellcheck="false">
         <label class="check hide-done"><input type="checkbox" id="hide-done"><span>Hide completed</span></label>
-        <span class="tip" aria-label="About Hide completed" data-tip="Completed means every video inside is already in the format chosen under Convert to. Hiding them changes nothing on your server. Select All and Start leave hidden items alone. Not used with Clean up tracks only.">?</span>
+        <span class="tip" aria-label="About Hide completed" data-tip="Completed means every video inside is already in the format chosen under Convert to. Hiding them changes nothing on your server. Select All and Start leave hidden items alone. Not used with Audio &amp; tracks only.">?</span>
         <button type="button" class="btn btn-ghost btn-small" id="select-all-btn">Select All</button>
         <button type="button" class="btn btn-ghost btn-small" id="clear-sel-btn" hidden>Clear Selection</button>
       </div>
@@ -251,6 +252,7 @@
     <button type="button" class="btn btn-ghost btn-small" id="review-select-all" data-admin>Select All</button>
     <button type="button" class="btn btn-ghost btn-small" id="review-clear-sel" data-admin hidden>Clear Selection</button>
     <button type="button" class="btn btn-small" id="review-remove-sel" data-admin disabled hidden>Remove Selected From List</button>
+    <button type="button" class="btn btn-small" id="review-restore-sel" data-admin disabled>Restore Selected</button>
     <button type="button" class="btn btn-danger btn-small" id="review-delete-sel" data-admin disabled>Delete Selected</button>
   </div>
   <ul class="review-list" id="review-list" aria-labelledby="review-h"></ul>
@@ -311,6 +313,32 @@
       </div>
       <p class="field-note" id="damage-text" role="status"></p>
       <ul class="rows" id="damage-list"></ul>
+    </section>
+    <section class="glass settings-box" aria-labelledby="audio-check-h">
+      <h3 id="audio-check-h">Quiet Audio Check <span class="tip" aria-label="About the quiet audio check" data-tip="Samples five 15-second clips across each video (audio only, about 1–2 seconds per file) to find movies and shows whose volume is unusually low. Waits while a conversion runs and skips files already checked.">?</span></h3>
+      <div class="damage-controls" id="audio-check-controls" data-admin>
+      <div class="field">
+        <label for="audio-check-where">What to check</label>
+        <select id="audio-check-where"></select>
+      </div>
+      <label class="check"><input type="checkbox" id="audio-check-again"><span>Check files again, even if already checked</span></label>
+      <div class="conn-actions">
+        <button type="button" class="btn btn-small btn-primary" id="audio-check-start">Start Audio Check</button>
+        <button type="button" class="btn btn-small" id="audio-check-pause" hidden>Pause</button>
+        <button type="button" class="btn btn-small btn-danger" id="audio-check-cancel" hidden>Cancel Check</button>
+      </div>
+      </div>
+      <div id="audio-check-running" hidden>
+        <div class="bar" id="audio-check-bar" role="progressbar" aria-label="Files checked for audio volume" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+        <div class="bar thin" id="audio-check-file-bar" role="progressbar" aria-label="Current file audio check" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+      </div>
+      <p class="field-note" id="audio-check-text" role="status"></p>
+      <div class="conn-actions audio-actions" id="audio-check-actions" hidden>
+        <button type="button" class="btn btn-ghost btn-small" id="audio-sel-all">Select All</button>
+        <button type="button" class="btn btn-ghost btn-small" id="audio-sel-clear" hidden>Clear Selection</button>
+        <button type="button" class="btn btn-primary btn-small" id="audio-boost-sel" disabled>Boost Selected</button>
+      </div>
+      <ul class="rows" id="audio-check-list"></ul>
     </section>
     <section class="glass settings-box" aria-labelledby="report-h">
       <h3 id="report-h">Library Report</h3>
@@ -395,7 +423,7 @@
           <option value="hevc">H.265 (recommended)</option>
           <option value="h264">H.264</option>
           <option value="av1">AV1</option>
-          <option value="copy">Clean up tracks only</option>
+          <option value="copy">Audio &amp; tracks only (keep video)</option>
         </select>
       </div>
       <div class="field">
@@ -444,6 +472,7 @@
         <label for="set-boost">Volume boost</label>
         <select id="set-boost">
           <option value="off">Off</option>
+          <option value="auto">Auto (boost quiet audio)</option>
           <option value="low">Low</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>
@@ -810,6 +839,7 @@
     </dl>
     <p id="sample-saving"></p>
     <p class="muted" id="sample-score"></p>
+    <p class="muted" id="sample-audio" hidden></p>
     <div class="compare-toolbar">
       <div class="compare-moments" id="sample-moments" role="group" aria-label="Sample to look at"></div>
       <div class="compare-modes" role="group" aria-label="Picture view">

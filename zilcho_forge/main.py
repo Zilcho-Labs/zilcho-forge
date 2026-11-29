@@ -10,6 +10,7 @@ from .accounts import Accounts, AuthError
 from .api import build_router, encoder_for
 from .api_auth import build_auth_router
 from .arr import ArrService
+from .audio import AudioScan
 from .autocheck import AutoCheck
 from .compare import Comparer
 from .config import Settings
@@ -84,6 +85,7 @@ def create_app(settings: Settings, *, start_workers: bool = False,
     app.state.events = EventWatch(db, settings, app.state.notify,
                                   lambda: connection_checks(arr, streams, subs))
     app.state.damage = DamageCheck(db, settings, hold=lambda: schedule.waiting_reason(db))
+    app.state.audio_scan = AudioScan(db, settings, hold=lambda: schedule.waiting_reason(db))
     app.state.scans = ScanManager(
         db, exclude=[settings.review_dir] if settings.review_dir else [])
 

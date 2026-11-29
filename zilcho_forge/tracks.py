@@ -39,6 +39,7 @@ class TrackPlan:
     packed: list[Sidecar]
     effect: Track | None  # the audio track that gets an extra, adjusted copy
     warnings: list[str]
+    boost_db: float = 0.0  # resolved loudness gain in dB (manual or auto)
 
     @property
     def expected_audio(self) -> int:
@@ -150,7 +151,7 @@ def _wanted(langs: tuple[str, ...] | None) -> set[str] | None:
 
 
 def plan_tracks(tracks: Iterable[Track], sidecars: Iterable[Sidecar],
-                options: ConvertOptions) -> TrackPlan:
+                options: ConvertOptions, auto_boost_db: float = 0.0) -> TrackPlan:
     tracks = list(tracks)
     audio_langs, sub_langs = _wanted(options.audio_langs), _wanted(options.sub_langs)
     warnings: list[str] = []
@@ -163,10 +164,12 @@ def plan_tracks(tracks: Iterable[Track], sidecars: Iterable[Sidecar],
                  and (sub_langs is None or t.language in sub_langs)]
     packed = [s for s in sidecars
               if options.pack_subtitles and (sub_langs is None or s.language in sub_langs)]
+    gain = float(auto_boost_db) if options.boost == "auto" else float(BOOSTS[options.boost])
     effect = None
-    if audio and (options.level_audio or BOOSTS[options.boost]):
+    if audio and (options.level_audio or gain > 0):
         if any(t.forge for t in audio):  # doing it again would stack the effect
             warnings.append(_ALREADY_ADJUSTED)
         else:
             effect = next((t for t in audio if t.default), audio[0])
-    return TrackPlan(audio, subtitles, packed, effect, warnings)
+    return TrackPlan(audio, subtitles, packed, effect, warnings,
+                     boost_db=gain if effect is not None else 0.0)

@@ -4,7 +4,7 @@
 const $ = (id) => document.getElementById(id);
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const CODEC_LABEL = { h264: "H.264", hevc: "H.265", av1: "AV1", copy: "Clean up tracks only" };
+const CODEC_LABEL = { h264: "H.264", hevc: "H.265", av1: "AV1", copy: "Audio & tracks only (keep video)" };
 const STATUS_LABEL = {
   grey: "Not converted", blue: "Partly converted", green: "All converted",
   yellow: "Waiting", red: "Problem",
@@ -25,7 +25,7 @@ const SPEEDS = ["veryfast", "fast", "medium", "slow", "veryslow"];
 const SPEED_LABEL = { veryfast: "Very fast", fast: "Fast", medium: "Medium", slow: "Slow", veryslow: "Very slow" };
 const QUALITIES = ["smallest", "smaller", "balanced", "better", "best"];
 const QUALITY_LABEL = { smallest: "Smallest file", smaller: "Smaller", balanced: "Balanced (recommended)", better: "Better", best: "Best" };
-const BOOST_LABEL = { low: "a little louder", medium: "louder", high: "much louder" };
+const BOOST_LABEL = { auto: "auto-boost if quiet", low: "a little louder", medium: "louder", high: "much louder" };
 
 // Names for the language codes the server sends; anything else is looked up by the browser.
 const LANG_NAMES = {
@@ -466,7 +466,8 @@ function renderMoreNotes() {
   if (wantsFewerLanguages()) on.push("chosen languages only");
   if ($("pack-subs").checked) on.push("packing subtitle files");
   if ($("level-audio").checked) on.push("evening out sound");
-  if ($("boost-pick").value !== "off") on.push("louder sound");
+  if ($("boost-pick").value === "auto") on.push("auto volume boost");
+  else if ($("boost-pick").value !== "off") on.push("louder sound");
   $("more-summary").textContent = on.length ? "(on: " + on.join(", ") + ")" : "";
 }
 
@@ -1014,7 +1015,7 @@ function ruleCard(rule, index) {
     typed("wait_days", "Waiting period in days", { type: "number", min: "0", max: "365", step: "1" }, Number),
     flag("include_existing", "Include files already in the library"),
     el("h3", { text: "Then convert it" }),
-    choice("codec", "Convert to", [["hevc", "H.265"], ["h264", "H.264"], ["av1", "AV1"], ["copy", "Clean up tracks only"]], rule.codec),
+    choice("codec", "Convert to", [["hevc", "H.265"], ["h264", "H.264"], ["av1", "AV1"], ["copy", "Audio & tracks only (keep video)"]], rule.codec),
     choice("encoder", "Convert with", [["gpu", "Graphics chip when it can"], ["cpu", "Processor"]], rule.encoder),
     choice("speed", "Speed", SPEEDS.map((s) => [s, SPEED_LABEL[s]]), rule.speed),
     choice("quality", "Quality", QUALITIES.map((q) => [q, QUALITY_LABEL[q]]), rule.quality),
@@ -1023,7 +1024,7 @@ function ruleCard(rule, index) {
     choice("subs", "Missing subtitles (Zilcho Subs)", SUBS_CHOICES, rule.subs),
     flag("pack_subtitles", "Pack subtitle files into the video"),
     flag("level_audio", "Even out volume"),
-    choice("boost", "Volume boost", [["off", "Off"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]], rule.boost),
+    choice("boost", "Volume boost", [["off", "Off"], ["auto", "Auto (boost quiet audio)"], ["low", "Low"], ["medium", "Medium"], ["high", "High"]], rule.boost),
     flag("rename", "Rename converted files"),
     flag("unmonitor", "Stop Sonarr and Radarr monitoring converted files"),
     el("div", { class: "conn-actions" },
@@ -1305,6 +1306,9 @@ function showSample(s) {
   $("sample-expected").textContent = "About " + fmtBytes(s.expected_size);
   $("sample-saving").textContent = sampleSaving(s.current_size, s.expected_size);
   $("sample-score").textContent = sampleScore(s);
+  const audioEl = $("sample-audio");
+  audioEl.textContent = s.audio_note || "";
+  audioEl.hidden = !s.audio_note;
   sample.viewer.ready("/api/samples/" + s.id, s, sampleMomentText);
 }
 
@@ -2302,13 +2306,14 @@ function renderQueue() {
 // ---------- stages, scores and short paths ----------
 
 const STAGE_TEXT = {
+  checking_audio: "Checking audio volume",
   checking: "Checking the new video", scoring: "Scoring the picture quality",
   saving: "Saving to your library",
 };
 
 function jobStageText(j, label, pct) {
   if (j.stage === "waiting") return "New video ready. Waiting for playback to stop before replacing the file";
-  const what = STAGE_TEXT[j.stage] || (j.codec === "copy" ? "Cleaning up tracks" : "Converting to " + label);
+  const what = STAGE_TEXT[j.stage] || (j.codec === "copy" ? "Updating audio & tracks" : "Converting to " + label);
   return what + ": " + pct + "%";
 }
 
@@ -2342,6 +2347,8 @@ const REPORT_SECTIONS = [
 ];
 
 let damageTimer = null;
+let audioCheckTimer = null;
+const audioSel = new Set();
 
 function moreNote(shown, count) {
   return count > shown ? el("p", { class: "field-note", text: "Showing " + shown + " of " + count + "." }) : null;
@@ -2410,24 +2417,123 @@ function damageAction(path, body) {
   return guarded(async () => { try { await post(path, body); } finally { await pollDamage(); } });
 }
 
+function audioCheckText(d) {
+  if (d.running) {
+    const at = d.done + " of " + d.total + " files";
+    if (d.paused) return "Paused at " + at + "." + (d.file_progress > 0 && d.file_progress < 1 ? " The current file finishes first." : "");
+    if (d.waiting) return "Waiting for the current conversion to finish. " + at + " done.";
+    if (d.hold_reason) return d.hold_reason + " " + at + " done.";
+    return "Checking audio " + at + (d.current ? ": " + shortPath(d.current) : "");
+  }
+  const found = d.quiet_count
+    ? d.quiet_count + " quiet " + plural(d.quiet_count, "video", "videos") + " found (below " + d.threshold_lufs + " LUFS)."
+    : (d.checked ? "No quiet audio found." : "");
+  const checked = d.checked ? d.checked + " " + plural(d.checked, "file", "files") + " checked so far. " : "No files have been checked yet. ";
+  return (d.cancelled ? "Check cancelled. " : "") + checked + found;
+}
+
+function updateAudioBar() {
+  const files = (state.audioCheck && state.audioCheck.quiet_files) || [];
+  const valid = new Set(files.map((f) => f.path));
+  for (const p of [...audioSel]) if (!valid.has(p)) audioSel.delete(p);
+  $("audio-check-actions").hidden = files.length === 0;
+  $("audio-sel-clear").hidden = audioSel.size === 0;
+  const b = $("audio-boost-sel");
+  b.disabled = audioSel.size === 0;
+  b.textContent = audioSel.size ? "Boost Selected (" + audioSel.size + ")" : "Boost Selected";
+}
+
+function audioQuietRow(f) {
+  const checked = audioSel.has(f.path);
+  const box = el("input", { type: "checkbox", "aria-label": "Select " + shortPath(f.path) });
+  box.checked = checked;
+  box.addEventListener("change", () => {
+    if (box.checked) audioSel.add(f.path); else audioSel.delete(f.path);
+    row.classList.toggle("selected", box.checked);
+    updateAudioBar();
+  });
+  const gain = Number(f.recommended_gain || 0);
+  const gainStr = Number.isInteger(gain) ? String(gain) : gain.toFixed(1);
+  const detail = Number(f.lufs).toFixed(1) + " LUFS · suggested boost +" + gainStr + " dB";
+  const row = el("li", { class: "row audio-row" + (checked ? " selected" : "") },
+    el("label", { class: "audio-pick" }, box, el("span", { class: "row-name", text: shortPath(f.path) })),
+    el("span", { class: "job-info", text: detail }));
+  return row;
+}
+
+function renderAudioCheck(d) {
+  $("audio-check-running").hidden = !d.running;
+  $("audio-check-start").hidden = d.running;
+  $("audio-check-pause").hidden = $("audio-check-cancel").hidden = !d.running;
+  $("audio-check-pause").textContent = d.paused ? "Resume" : "Pause";
+  $("audio-check-where").disabled = $("audio-check-again").disabled = !!d.running;
+  if (d.running) {
+    setBar("audio-check-bar", d.total ? d.done / d.total : 0);
+    setBar("audio-check-file-bar", d.file_progress);
+  }
+  $("audio-check-text").textContent = audioCheckText(d);
+  state.audioCheck = d;
+  syncList($("audio-check-list"), d.quiet_files || [], (f) => f.path,
+    (f) => JSON.stringify([f, audioSel.has(f.path)]), audioQuietRow);
+  updateAudioBar();
+}
+
+async function pollAudioCheck() {
+  clearTimeout(audioCheckTimer);
+  try { renderAudioCheck(await api("/api/audio-check")); setOffline(false); } catch (e) { setOffline(true); }
+  if (state.tab === "health") audioCheckTimer = setTimeout(pollAudioCheck, state.audioCheck && state.audioCheck.running ? 2000 : 10000);
+}
+
+function audioCheckAction(path, body) {
+  return guarded(async () => { try { await post(path, body); } finally { await pollAudioCheck(); } });
+}
+
+async function onBoostQuietSelected() {
+  const paths = [...audioSel];
+  if (!paths.length) return;
+  await guarded(async () => {
+    const r = await post("/api/queue", {
+      paths,
+      codec: "copy",
+      encoder: "cpu",
+      boost: "auto",
+      rename: false,
+      unmonitor: false,
+    });
+    audioSel.clear();
+    updateAudioBar();
+    for (const box of $("audio-check-list").querySelectorAll('input[type="checkbox"]')) box.checked = false;
+    for (const row of $("audio-check-list").children) row.classList.remove("selected");
+    const msg = r.queued
+      ? "Queued " + r.queued + " " + plural(r.queued, "video", "videos") + " for auto audio boost (video untouched)."
+      : "Those videos are already queued.";
+    toast(msg, r.queued ? "ok" : "");
+    refreshQueue().catch(() => {});
+  });
+}
+
 // The whole library, the folder open on the Library page, and each top folder.
 async function fillDamageChoices() {
-  const select = $("damage-where");
-  const chosen = select.value;
   const options = [["", "Whole library"]];
   if (state.path) options.push([state.path, "Folder open on the Library page: " + shortPath(state.path)]);
   for (const root of state.roots || []) {
     const d = await api("/api/folders?path=" + encodeURIComponent(root)).catch(() => null);
     for (const f of d ? d.folders : []) if (f.path !== state.path) options.push([f.path, f.name]);
   }
-  select.replaceChildren(...options.map(([value, text]) => el("option", { value, text })));
-  if (options.some((o) => o[0] === chosen)) select.value = chosen;
+  for (const id of ["damage-where", "audio-check-where"]) {
+    const select = $(id);
+    if (!select) continue;
+    const chosen = select.value;
+    select.replaceChildren(...options.map(([value, text]) => el("option", { value, text })));
+    if (options.some((o) => o[0] === chosen)) select.value = chosen;
+  }
 }
 
 async function loadHealthPage() {
   $("report-summary").textContent = "Preparing the report...";
   guarded(fillDamageChoices);
   pollDamage();
+  pollAudioCheck();
   renderReport(await api("/api/health-report"));
 }
 
@@ -2436,6 +2542,28 @@ function wireHealth() {
     { path: $("damage-where").value || null, again: $("damage-again").checked }));
   $("damage-pause").addEventListener("click", () => damageAction("/api/damage-check/" + (state.damage && state.damage.paused ? "resume" : "pause")));
   $("damage-cancel").addEventListener("click", () => damageAction("/api/damage-check/cancel"));
+  $("audio-check-start").addEventListener("click", () => audioCheckAction("/api/audio-check",
+    { path: $("audio-check-where").value || null, again: $("audio-check-again").checked }));
+  $("audio-check-pause").addEventListener("click", () => audioCheckAction("/api/audio-check/" + (state.audioCheck && state.audioCheck.paused ? "resume" : "pause")));
+  $("audio-check-cancel").addEventListener("click", () => audioCheckAction("/api/audio-check/cancel"));
+  $("audio-sel-all").addEventListener("click", () => {
+    for (const f of (state.audioCheck && state.audioCheck.quiet_files) || []) audioSel.add(f.path);
+    for (const row of $("audio-check-list").children) {
+      const box = row.querySelector('input[type="checkbox"]');
+      if (box) { box.checked = true; row.classList.add("selected"); }
+    }
+    updateAudioBar();
+  });
+  $("audio-sel-clear").addEventListener("click", () => {
+    audioSel.clear();
+    for (const row of $("audio-check-list").children) {
+      const box = row.querySelector('input[type="checkbox"]');
+      if (box) box.checked = false;
+      row.classList.remove("selected");
+    }
+    updateAudioBar();
+  });
+  $("audio-boost-sel").addEventListener("click", onBoostQuietSelected);
 }
 
 // ---------- savings ----------
@@ -2470,8 +2598,8 @@ function historyText(j) {
   if (j.status === "failed") return "Failed: " + (j.reason || "it did not finish.");
   if (j.status === "cancelled") return "Removed from the queue";
   const parts = ["Converted to " + (CODEC_LABEL[j.codec] || j.codec)];
-  if (j.codec === "copy") parts[0] = "Tracks cleaned up";
-  if (j.original_size > 0 && j.new_size > 0) parts.push(fmtBytes(j.original_size) + " → " + fmtBytes(j.new_size));
+  if (j.codec === "copy") parts[0] = j.reason === "No audio boost needed." ? "Audio checked" : "Audio & tracks updated";
+  if (j.original_size > 0 && j.new_size > 0 && j.reason !== "No audio boost needed.") parts.push(fmtBytes(j.original_size) + " → " + fmtBytes(j.new_size));
   if (ORIGINAL_LABEL[j.original]) parts.push(ORIGINAL_LABEL[j.original]);
   return parts.join(" · ");
 }
@@ -2486,6 +2614,7 @@ function historyNode(j) {
     el("span", { class: "job-info" + (j.status === "failed" ? " bad" : ""), text: historyText(j) }));
   if (addedBy(j)) node.append(el("span", { class: "job-info", text: addedBy(j) }));
   if (j.status === "done" && qualityText(j)) node.append(el("span", { class: "job-info", text: qualityText(j) }));
+  if (j.status === "done" && j.audio_note) node.append(el("span", { class: "job-info", text: j.audio_note }));
   // the line above already says where the original is, which may since have changed
   for (const w of [].concat(j.warnings || []).filter((w) => !/in your waiting folder;/.test(w))) node.append(el("span", { class: "job-info", text: "⚠ " + w }));
   return node;
@@ -2634,7 +2763,7 @@ function setTab(name) {
   }
   $("legend-row").hidden = name !== "library";
   if (name === "history") guarded(refreshHistory);
-  if (name === "health") guarded(loadHealthPage); else clearTimeout(damageTimer);
+  if (name === "health") guarded(loadHealthPage); else { clearTimeout(damageTimer); clearTimeout(audioCheckTimer); }
   if (name === "rules") guarded(loadRulesPage);
   if (name === "review") {
     clearTimeout(pollTimer);
@@ -2778,6 +2907,7 @@ function reviewRow(i) {
     el("span", { class: "rv-line" }, moved ? "Moved " + moved : "", chips));
   const score = qualityText(i);
   if (score) main.append(el("span", { class: "rv-line" + (i.quality_note === "Take a look" ? " look" : ""), text: score }));
+  if (i.audio_note) main.append(el("span", { class: "rv-line", text: i.audio_note }));
   const msg = state.reviewNotes.get(i.id) || i.note;
   if (msg) main.append(el("span", { class: "rv-msg", role: "note", text: msg }));
   const actions = el("div", { class: "rv-actions" }, reviewRemovable(i)
@@ -2832,6 +2962,9 @@ function updateReviewBar() {
   $("review-clear-sel").hidden = state.reviewSel.size === 0;
   $("review-select-all").hidden = !d || !d.items.some(reviewKind);
   const n = selectedReview(reviewDeletable).length;
+  const rs = $("review-restore-sel");
+  rs.disabled = n === 0 || state.reviewBusy;
+  rs.textContent = n ? "Restore Selected (" + n + ")" : "Restore Selected";
   const b = $("review-delete-sel");
   b.disabled = n === 0 || state.reviewBusy;
   b.textContent = n ? "Delete Selected (" + n + ")" : "Delete Selected";
@@ -3006,6 +3139,29 @@ async function onReviewRestore(item) {
   });
 }
 
+async function onReviewRestoreMany(items) {
+  if (!items.length || state.reviewBusy) return;
+  if (items.length === 1) return onReviewRestore(items[0]);
+  const names = items.map((i) => i.name);
+  const more = names.slice(0, 5).join(", ") + (names.length > 5 ? ", and " + (names.length - 5) + " more." : ".");
+  const first = await askReview({
+    title: "Restore " + items.length + " originals?",
+    text: "The selected old videos go back to the library and their new copies are removed.",
+    more,
+    goLabel: "Restore " + items.length + " Originals",
+  });
+  if (!first.go) return;
+  await reviewAction(async () => {
+    for (const i of items) state.reviewNotes.delete(i.id);
+    const r = await post("/api/review/restore", { ids: items.map((i) => i.id) });
+    const failed = r.results.filter((x) => !x.ok);
+    for (const res of failed) state.reviewNotes.set(res.id, res.reason);
+    for (const i of items) state.reviewSel.delete(i.id);
+    if (failed.length) toast(failed.length + " " + plural(failed.length, "video was", "videos were") + " not restored. " + failed[0].reason, "error");
+    if (r.restored) toast(r.restored + " old " + plural(r.restored, "video is", "videos are") + " back in your library.", "ok");
+  });
+}
+
 async function onResetMarker() {
   if (state.reviewBusy) return;
   const r = await askReview({
@@ -3042,6 +3198,7 @@ function wireReview() {
     }
     updateReviewBar();
   });
+  $("review-restore-sel").addEventListener("click", () => onReviewRestoreMany(selectedReview(reviewDeletable)));
   $("review-delete-sel").addEventListener("click", () => onReviewDelete(selectedReview(reviewDeletable)));
   $("review-remove-sel").addEventListener("click", () => onReviewRemove(selectedReview(reviewRemovable)));
   $("review-reset-btn").addEventListener("click", onResetMarker);

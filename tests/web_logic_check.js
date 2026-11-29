@@ -212,8 +212,9 @@ vm.runInContext('state.review = { ready: true, items: [] }', ctx);
   same(stage("", "hevc"), "Converting to H.265: 40%");
   same(stage("checking", "hevc"), "Checking the new video: 40%");
   same(stage("scoring", "hevc"), "Scoring the picture quality: 40%");
+  same(stage("checking_audio", "copy"), "Checking audio volume: 40%");
   same(stage("saving", "copy"), "Saving to your library: 40%");
-  same(stage("converting", "copy"), "Cleaning up tracks: 40%");
+  same(stage("converting", "copy"), "Updating audio & tracks: 40%");
   same(ctx.qualityText({ quality: 95.6, quality_note: "Excellent" }), "Picture quality: Excellent (96 of 100)");
   same(ctx.qualityText({ quality: null, quality_note: "Not scored: HDR video" }), "Not scored: HDR video");
   same(ctx.qualityText({}), "");
@@ -224,6 +225,7 @@ vm.runInContext('state.review = { ready: true, items: [] }', ctx);
   same(ctx.shortPath("/mediaX/a.mkv"), "/mediaX/a.mkv");
   same(ctx.damageText({ running: true, waiting: true, done: 1, total: 3 }), "Waiting for the current conversion to finish. 1 of 3 files done.");
   same(ctx.damageText({ running: false, checked: 0, problem_count: 0 }).trim(), "No files have been checked yet.");
+  same(ctx.audioCheckText({ running: false, checked: 5, quiet_count: 2, threshold_lufs: -22 }), "5 files checked so far. 2 quiet videos found (below -22 LUFS).");
   // schedule grid, compare times and the queue's explanation
   const empty = Array(7).fill("0".repeat(24));
   const one = ctx.setHour(empty, 2, 0, true);

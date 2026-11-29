@@ -221,7 +221,7 @@ def test_get_review_lists_items(api):
                   "size_original": row.original_size, "size_new": row.new_size,
                   "saved": row.original_size - row.new_size, "created_at": row.created_at,
                   "status": "waiting", "note": "", "held_present": True, "new_present": True,
-                  "linked": False, "quality": None, "quality_note": ""}
+                  "linked": False, "quality": None, "quality_note": "", "audio_note": ""}
     assert r["count"] == 1 and r["bytes_waiting"] == row.original_size
 
 

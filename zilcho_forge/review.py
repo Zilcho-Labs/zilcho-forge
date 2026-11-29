@@ -628,6 +628,9 @@ class ReviewService:
     def dismiss_many(self, ids: list[int]) -> list[ReviewResult]:
         return [self.dismiss(i) for i in ids]
 
+    def restore_many(self, ids: list[int]) -> list[ReviewResult]:
+        return [self.restore(i) for i in ids]
+
     # ---- restore ---------------------------------------------------------
     def restore(self, item_id: int) -> ReviewResult:
         with _item_lock(item_id):

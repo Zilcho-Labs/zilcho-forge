@@ -189,6 +189,10 @@ class ReviewDismissManyRequest(BaseModel):
     ids: list[int]
 
 
+class ReviewRestoreManyRequest(BaseModel):
+    ids: list[int]
+
+
 class ResetMarkerRequest(BaseModel):
     confirm: bool = False
 
@@ -701,6 +705,32 @@ def build_router(state) -> APIRouter:
         control(state.damage, action, "No damage check is running.")
         return damage_state()
 
+    def audio_check_state() -> dict:
+        return {**state.audio_scan.progress(), **state.audio_scan.results()}
+
+    @router.get("/audio-check")
+    def audio_check_progress() -> dict:
+        return audio_check_state()
+
+    @router.post("/audio-check", status_code=202)
+    def audio_check_start(body: DamageRequest | None = None) -> dict:
+        body = body or DamageRequest()
+        if body.path:
+            target = safe_path(body.path)
+            if not target.is_dir() and state.db.get(target) is None:
+                raise HTTPException(404, "That folder was not found.")
+            todo = [target]
+        else:
+            todo = roots()
+        if not state.audio_scan.start(todo, body.again):
+            raise HTTPException(409, "An audio volume scan is already running.")
+        return audio_check_state()
+
+    @router.post("/audio-check/{action}")
+    def audio_check_control(action: str) -> dict:
+        control(state.audio_scan, action, "No audio volume scan is running.")
+        return audio_check_state()
+
     @router.get("/savings")
     def get_savings() -> dict:
         return report.savings(state.db, roots())
@@ -722,6 +752,7 @@ def build_router(state) -> APIRouter:
             "encoder": j.encoder_id,
             "priority": j.priority, "status": j.status, "progress": j.progress,
             "stage": j.stage, "quality": j.quality, "quality_note": j.quality_note,
+            "audio_note": j.audio_note,
             "subs": j.options.subs, "subs_state": j.subs_state,
             "reason": j.reason, "warnings": j.warnings, "bytes_saved": j.bytes_saved,
             "original_size": j.original_size, "new_size": j.new_size,
@@ -992,10 +1023,11 @@ def build_router(state) -> APIRouter:
             item = state.db.review_item(shown["id"])
             job = state.db.job(item.job_id) if item and item.job_id is not None else None
             if job is not None:
-                scores[item.id] = (job.quality, job.quality_note)
+                scores[item.id] = (job.quality, job.quality_note, job.audio_note)
         items = [{
-            "quality": scores.get(i["id"], (None, ""))[0],
-            "quality_note": scores.get(i["id"], (None, ""))[1],
+            "quality": scores.get(i["id"], (None, "", ""))[0],
+            "quality_note": scores.get(i["id"], (None, "", ""))[1],
+            "audio_note": scores.get(i["id"], (None, "", ""))[2],
             "id": i["id"], "name": i["name"], "source_path": i["source_path"],
             "size_original": i["original_size"], "size_new": i["new_size"],
             "saved": 0 if i["linked"] else i["original_size"] - i["new_size"],
@@ -1036,6 +1068,16 @@ def build_router(state) -> APIRouter:
         ids = check_ids(req.ids)
         results = state.review.dismiss_many(ids)
         return {"removed": sum(1 for r in results if r.ok),
+                "results": [{"id": i, "ok": r.ok, "reason": r.reason}
+                            for i, r in zip(ids, results)]}
+
+    @router.post("/review/restore")
+    def review_restore_many(req: ReviewRestoreManyRequest) -> dict:
+        ids = check_ids(req.ids)
+        for item_id in ids:
+            state.compare.close(item_id)
+        results = state.review.restore_many(ids)
+        return {"restored": sum(1 for r in results if r.ok),
                 "results": [{"id": i, "ok": r.ok, "reason": r.reason}
                             for i, r in zip(ids, results)]}
 

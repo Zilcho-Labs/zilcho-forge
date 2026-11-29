@@ -512,6 +512,11 @@ input[type="text"], input[type="password"], input[type="email"] { max-width: 100
 /* ---------- accounts and roles ---------- */
 body.role-user [data-admin] { display: none !important; }
 .damage-controls { display: flex; flex-direction: column; gap: 12px; }
+.audio-actions { margin: 8px 0 4px; flex-wrap: wrap; }
+.audio-row { gap: 4px; }
+.audio-row.selected { background: rgba(96, 165, 250, 0.12); border-radius: 8px; padding: 6px 8px; }
+.audio-pick { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.audio-pick input[type="checkbox"] { flex: 0 0 auto; }
 .who { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; color: var(--muted); font-size: 0.9rem; text-decoration: none; overflow-wrap: anywhere; }
 .who strong { color: var(--text); }
 .settings input[type="text"], .settings input[type="password"], .settings input[type="email"] { font: inherit; color: var(--text); min-height: 44px; padding: 0 12px; width: 100%; background: rgba(10, 14, 28, 0.7); border: 1px solid var(--edge-strong); border-radius: 12px; }

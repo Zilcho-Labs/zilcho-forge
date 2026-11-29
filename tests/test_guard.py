@@ -64,6 +64,7 @@ DELETE /api/samples/{number}
 POST /api/samples/{number}/clip
 GET /api/samples/{number}/compare/{index}/{name}
 GET /api/now-watching
+GET /api/audio-check
 """
 
 ADMIN = """
@@ -86,6 +87,8 @@ POST /api/connections/{app}/test
 POST /api/scan/{action}
 POST /api/damage-check
 POST /api/damage-check/{action}
+POST /api/audio-check
+POST /api/audio-check/{action}
 POST /api/queue/clear
 POST /api/queue/move
 PUT /api/defaults
@@ -94,6 +97,7 @@ POST /api/queue/resume
 POST /api/review/reset-marker
 POST /api/review/delete
 POST /api/review/dismiss
+POST /api/review/restore
 POST /api/review/{item_id}/dismiss
 POST /api/review/{item_id}/delete
 POST /api/review/{item_id}/restore

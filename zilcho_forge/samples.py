@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import compare, estimate, prefs, quality
+from .audio import analyze_loudness, default_audio_track_index, format_audio_note
 from .convert import _DV_REFUSE, _colour_tags
 from .db import Database
 from .ffmpeg_cmd import build_command, can_read_on_chip
@@ -87,6 +88,9 @@ class _Sample:
         self.expected_size: int | None = None
         self.quality: float | None = None
         self.rating = ""
+        self.audio_lufs: float | None = None
+        self.audio_boost: float = 0.0
+        self.audio_note = ""
         self.hdr = False
         self.moments: list[float] = []
         self.pairs: list[tuple[Path, Path]] = []  # (cut of the original, sample)
@@ -245,7 +249,25 @@ class Sampler:
             extra_bytes += sum(car.path.stat().st_size for car in whole.packed)
         changes = (plain.audio_langs is not None or plain.sub_langs is not None
                    or plain.level_audio or plain.boost != "off")
-        plan = plan_tracks(info.tracks, [], plain) if changes else None
+        auto_gain = 0.0
+        audio_report = None
+        audio_tracks = [t for t in info.tracks if t.kind == "audio"]
+        if plain.boost == "auto" and audio_tracks and not any(t.forge for t in audio_tracks):
+            audio_report = analyze_loudness(
+                path, info.duration_s,
+                track_index=default_audio_track_index(info.tracks),
+                threads=threads, should_cancel=sample.stop.is_set,
+            )
+            if sample.stop.is_set():
+                return
+            if audio_report is not None:
+                auto_gain = audio_report.recommended_gain_db
+                sample.audio_lufs = audio_report.lufs
+        plan = plan_tracks(info.tracks, [], plain, auto_boost_db=auto_gain) if changes else None
+        if plain.boost == "auto" and audio_report is not None:
+            applied = plan.boost_db if (plan and plan.effect is not None) else 0.0
+            sample.audio_boost = applied
+            sample.audio_note = format_audio_note(audio_report, applied)
         colour = _colour_tags(path) if info.hdr else None
         chip = switches.gpu_decode and can_read_on_chip(encoder_id, codec, info.video_codec,
                                                         info.bit_depth)
@@ -368,7 +390,9 @@ class Sampler:
             return {"id": s.id, "path": s.path.as_posix(), "name": s.path.name,
                     "status": s.status, "progress": s.progress, "reason": s.reason,
                     "current_size": s.current_size, "expected_size": s.expected_size,
-                    "quality": s.quality, "rating": s.rating, "hdr": s.hdr,
+                    "quality": s.quality, "rating": s.rating,
+                    "audio_lufs": s.audio_lufs, "audio_boost": s.audio_boost,
+                    "audio_note": s.audio_note, "hdr": s.hdr,
                     "moments": [{"index": n, "seconds": seconds}
                                 for n, seconds in enumerate(s.moments)] if ready else []}
 

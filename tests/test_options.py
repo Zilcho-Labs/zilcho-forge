@@ -6,7 +6,7 @@ from zilcho_forge.options import BOOSTS, QUALITIES, SPEEDS, ConvertOptions
 def test_values():
     assert SPEEDS == ("veryfast", "fast", "medium", "slow", "veryslow")
     assert QUALITIES == ("smallest", "smaller", "balanced", "better", "best")
-    assert BOOSTS == {"off": 0, "low": 3, "medium": 6, "high": 9}
+    assert BOOSTS == {"off": 0, "auto": 0, "low": 3, "medium": 6, "high": 9}
 
 
 def test_defaults():

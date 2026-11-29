@@ -268,7 +268,7 @@ class JobQueue:
                     # a job queued by 0.1 may still ask to delete the original: from now
                     # on it runs like any other, so record that before it starts
                     self._db.update_job(job.id, status="running", progress=0.0,
-                                        stage="", quality=None, quality_note="",
+                                        stage="", quality=None, quality_note="", audio_note="",
                                         started_at=time.time(), delete_original=0)
                     return job
                 if len(page) < _CLAIM_PAGE:
@@ -379,6 +379,18 @@ class JobQueue:
             else:
                 result.warnings.extend(self._tell_arr(job, None))
             self._finish_failed(job, result)
+            return
+        if getattr(result, "skipped", False):
+            self._tell_arr(job, None)
+            self._record_audio_ok(Path(job.path), result)
+            self._db.set_state(job.path, "pending")
+            self._db.update_job(
+                job.id, status="done", progress=1.0, reason=result.reason,
+                detail=result.detail, warnings=result.warnings,
+                audio_note=getattr(result, "audio_note", ""),
+                bytes_saved=0, new_size=result.original_size,
+                finished_at=time.time(),
+            )
             return
         if getattr(result, "held_path", None):
             self._register_held(job, result)
@@ -514,14 +526,31 @@ class JobQueue:
                 new_size = 0
             self._db.add_review_item(original, final, held, size_old, new_size, job_id)
 
+    def _record_audio_ok(self, path: Path, result: ConvertResult) -> None:
+        lufs = getattr(result, "audio_lufs", None)
+        if lufs is None:
+            return
+        try:
+            st = path.stat()
+            gain = float(getattr(result, "audio_gain_db", 0.0) or 0.0)
+            after_lufs = round(lufs + gain, 1) if gain > 0 else lufs
+            self._db.save_audio_check(
+                path, st.st_size, st.st_mtime, after_lufs,
+                getattr(result, "audio_true_peak", None), 0.0, "ok",
+            )
+        except OSError:
+            pass
+
     def _finish_ok(self, job: JobRow, result: ConvertResult) -> None:
         new_path = Path(result.new_path)
         info = probe(new_path)
         self._db.upsert_file(info, state="done")
         self._db.set_state(new_path, "done")  # upsert keeps "queued" when the size changed
         self._settle_original(job, new_path)
+        self._record_audio_ok(new_path, result)
         self._db.update_job(job.id, status="done", progress=1.0, reason=result.reason,
                             detail=result.detail, warnings=result.warnings,
+                            audio_note=getattr(result, "audio_note", ""),
                             bytes_saved=result.bytes_saved, new_size=info.size_bytes,
                             finished_at=time.time())
 
@@ -551,6 +580,7 @@ class JobQueue:
         self._db.update_job(job.id, status="done", progress=1.0, reason=result.reason,
                             detail=f"{result.detail}\n{detail}".strip(),
                             warnings=[*result.warnings, _RECORD_WARNING],
+                            audio_note=getattr(result, "audio_note", ""),
                             bytes_saved=result.bytes_saved, new_size=new_size,
                             finished_at=time.time())
 

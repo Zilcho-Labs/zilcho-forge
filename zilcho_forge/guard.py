@@ -29,7 +29,7 @@ _USER = r"""
 POST /api/me/(password|sign-out-others)
 POST /api/me/codes/(start|confirm|off|backup)
 GET /api/(settings|hardware|preferences|folders|stats|queue|history|savings|about)
-GET /api/(health-report|damage-check|scan|defaults|review|subs|connections|samples)
+GET /api/(health-report|damage-check|audio-check|scan|defaults|review|subs|connections|samples)
 GET /api/now-watching
 POST /api/(scan|queue|samples)
 POST /api/queue/(preview|tracks|remove|retry)

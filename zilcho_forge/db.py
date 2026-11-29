@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     stage TEXT NOT NULL DEFAULT '',
     quality REAL,
     quality_note TEXT NOT NULL DEFAULT '',
+    audio_note TEXT NOT NULL DEFAULT '',
     subs_state TEXT NOT NULL DEFAULT '',
     subs_id TEXT NOT NULL DEFAULT '',
     subs_path TEXT NOT NULL DEFAULT '',
@@ -190,6 +191,19 @@ CREATE TABLE IF NOT EXISTS health_checks (
 )
 """
 
+_AUDIO_SCHEMA = """
+CREATE TABLE IF NOT EXISTS audio_checks (
+    path TEXT PRIMARY KEY,
+    size_bytes INTEGER NOT NULL,
+    mtime REAL NOT NULL,
+    lufs REAL,
+    true_peak REAL,
+    recommended_gain REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL,
+    checked_at REAL NOT NULL
+)
+"""
+
 ReviewStatus = Literal["waiting", "deleted", "restored", "missing", "superseded", "dismissed"]
 _REVIEW_COLUMNS = {"status", "note", "held_path", "final_path", "new_size", "linked",
                    "marker_id", "sidecars", "renamed", "closed_at"}
@@ -253,8 +267,8 @@ JobStatus = Literal["queued", "running", "done", "failed", "cancelled"]
 # Columns update_job may change (names are fixed here, never taken from user data).
 _JOB_COLUMNS = {"status", "progress", "reason", "detail", "warnings", "bytes_saved",
                 "new_size", "original_size", "started_at", "finished_at", "delete_original",
-                "archived", "stage", "quality", "quality_note", "subs_state", "subs_id",
-                "subs_path", "subs_note", "subs_since", "subs_tries"}
+                "archived", "stage", "quality", "quality_note", "audio_note", "subs_state",
+                "subs_id", "subs_path", "subs_note", "subs_since", "subs_tries"}
 
 
 @dataclass(frozen=True)
@@ -282,6 +296,7 @@ class JobRow:
     stage: str = ""          # what a running job is doing: converting, checking, ...
     quality: float | None = None  # picture score of the new video (VMAF), when measured
     quality_note: str = ""   # its rating, or why there is no score
+    audio_note: str = ""     # measured audio loudness / auto-boost summary
     subs_state: str = ""     # "", "waiting", "done" or "failed" (Zilcho Subs)
     subs_id: str = ""
     subs_path: str = ""      # the finished video subtitles were asked for ("now")
@@ -369,6 +384,7 @@ class Database:
             self._conn.execute(_JOBS_SCHEMA)
             self._conn.execute(_REVIEW_SCHEMA)
             self._conn.execute(_HEALTH_SCHEMA)
+            self._conn.execute(_AUDIO_SCHEMA)
             self._conn.execute(_RULE_SCHEMA)
             self._conn.execute(_SIZE_SCHEMA)
             self._conn.execute(_OUTBOX_SCHEMA)
@@ -397,7 +413,8 @@ class Database:
             if "quality_note" not in cols:
                 self._conn.execute(
                     "ALTER TABLE jobs ADD COLUMN quality_note TEXT NOT NULL DEFAULT ''")
-            for name, kind in (("subs_state", "TEXT NOT NULL DEFAULT ''"),
+            for name, kind in (("audio_note", "TEXT NOT NULL DEFAULT ''"),
+                               ("subs_state", "TEXT NOT NULL DEFAULT ''"),
                                ("subs_id", "TEXT NOT NULL DEFAULT ''"),
                                ("subs_path", "TEXT NOT NULL DEFAULT ''"),
                                ("subs_note", "TEXT NOT NULL DEFAULT ''"),
@@ -964,6 +981,44 @@ class Database:
             rs = self._conn.execute(
                 "SELECT h.* " + self._CURRENT + " WHERE h.result<>'ok' "
                 "ORDER BY h.result<>'unplayable', lower(h.path) LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rs]
+
+    # ---- quiet audio checks ----------------------------------------------
+    _AUDIO_CURRENT = ("FROM audio_checks a JOIN files f ON f.path=a.path "
+                      "AND f.size_bytes=a.size_bytes AND f.mtime=a.mtime")
+
+    def save_audio_check(self, path, size_bytes: int, mtime: float,
+                         lufs: float | None, true_peak: float | None,
+                         recommended_gain: float, status: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO audio_checks "
+                "(path, size_bytes, mtime, lufs, true_peak, recommended_gain, status, checked_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (_key(path), int(size_bytes), float(mtime), lufs, true_peak,
+                 float(recommended_gain), status, time.time()))
+            self._conn.commit()
+
+    def audio_check_for(self, path) -> dict | None:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM audio_checks WHERE path=?", (_key(path),)).fetchone()
+        return dict(r) if r else None
+
+    def audio_check_counts(self) -> tuple[int, int]:
+        """(files checked, quiet files)."""
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(a.status='quiet'),0) "
+                + self._AUDIO_CURRENT).fetchone()
+        return r[0], r[1]
+
+    def quiet_audio_checks(self, limit: int) -> list[dict]:
+        """Quiet files, quietest (lowest LUFS) first."""
+        with self._lock:
+            rs = self._conn.execute(
+                "SELECT a.* " + self._AUDIO_CURRENT + " WHERE a.status='quiet' "
+                "ORDER BY a.lufs ASC, lower(a.path) LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rs]
 
     # ---- Sonarr / Radarr -------------------------------------------------

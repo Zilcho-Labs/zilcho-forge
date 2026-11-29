@@ -19,6 +19,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
+from .audio import (analyze_loudness, default_audio_track_index,
+                    format_audio_note)
 from .ffmpeg_cmd import build_command, can_read_on_chip
 from .options import ConvertOptions
 from .probe import MediaInfo, ProbeError, probe
@@ -70,6 +72,11 @@ class ConvertResult:
     original_size: int = 0
     linked: bool = False  # the original is hard-linked elsewhere (deleting frees nothing)
     quality: Score | None = None  # picture score of the new video, when asked for
+    audio_note: str = ""          # measured loudness / auto-boost summary
+    audio_lufs: float | None = None
+    audio_true_peak: float | None = None
+    audio_gain_db: float = 0.0
+    skipped: bool = False         # True when audio-only check needed no file rewrite
 
 
 def _tail(text: str, lines: int = 8) -> str:
@@ -255,6 +262,7 @@ def convert_file(
     tags: dict[str, str] | None = None,
     wait_to_replace: Callable[[], str] | None = None,
     wait_poll_s: float = 15.0,
+    analyze_audio=analyze_loudness,
 ) -> ConvertResult:
     """`wait_to_replace` is asked once the new video is ready: while it answers with a
     reason, the original is left alone and it is asked again every `wait_poll_s` seconds.
@@ -285,8 +293,17 @@ def convert_file(
                         Path(review_dir) if review_dir else None, library_roots or [], on_held,
                         held_is_ours, options or ConvertOptions(), on_sidecar,
                         on_stage or (lambda name: None), hw_read, score_quality, tags,
-                        wait_to_replace, wait_poll_s)
+                        wait_to_replace, wait_poll_s, analyze_audio)
         result.quality = owned.get("score")
+        if not result.skipped:
+            if owned.get("audio_note"):
+                result.audio_note = owned["audio_note"]
+            if owned.get("audio_lufs") is not None:
+                result.audio_lufs = owned["audio_lufs"]
+            if owned.get("audio_true_peak") is not None:
+                result.audio_true_peak = owned["audio_true_peak"]
+            if owned.get("audio_gain_db"):
+                result.audio_gain_db = owned["audio_gain_db"]
         return result
     finally:
         _remove(temp_file)
@@ -357,7 +374,8 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
              review_dir=None, library_roots=(), on_held=None,
              held_is_ours=None, options=ConvertOptions(), on_sidecar=None,
              on_stage=lambda name: None, hw_read=False, score_quality=False,
-             tags=None, wait_to_replace=None, wait_poll_s=15.0) -> ConvertResult:
+             tags=None, wait_to_replace=None, wait_poll_s=15.0,
+             analyze_audio=analyze_loudness) -> ConvertResult:
     hold = review_dir is not None and not delete_original
     cancelled = lambda: bool(should_cancel and should_cancel())  # noqa: E731
 
@@ -391,8 +409,31 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
     packed: list[_Packed] = []
     if _changes_tracks(options):
         sidecars = find_sidecars(src) if options.pack_subtitles else []
-        plan = plan_tracks(src_info.tracks, sidecars, options)
+        audio_tracks = [t for t in src_info.tracks if t.kind == "audio"]
+        already_adjusted = any(t.forge for t in audio_tracks)
+        audio_report = None
+        auto_gain = 0.0
+        if options.boost == "auto" and audio_tracks and not already_adjusted:
+            on_stage("checking_audio")
+            audio_report = analyze_audio(
+                src, src_info.duration_s,
+                track_index=default_audio_track_index(src_info.tracks),
+                threads=threads, on_progress=on_progress, should_cancel=should_cancel,
+            )
+            if cancelled():
+                return gone()
+            if audio_report is None:
+                warnings.append("Audio loudness could not be measured, so the original sound was kept.")
+            else:
+                auto_gain = audio_report.recommended_gain_db
+                owned["audio_lufs"] = audio_report.lufs
+                owned["audio_true_peak"] = audio_report.true_peak
+        plan = plan_tracks(src_info.tracks, sidecars, options, auto_boost_db=auto_gain)
         warnings.extend(plan.warnings)
+        if options.boost == "auto":
+            applied = plan.boost_db if plan.effect is not None else 0.0
+            owned["audio_gain_db"] = applied
+            owned["audio_note"] = format_audio_note(audio_report, applied)
         inside_already = {t.forge for t in plan.subtitles if t.forge}
         for car in plan.packed:
             try:
@@ -413,6 +454,23 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         if packed and not src_info.duration_s > 0:
             return fail("The length of this video could not be read, so subtitle files cannot "
                         "be added to it. Nothing was changed.")
+        # Smart skip: audio-only / track-copy pass that found no boost or track changes needed
+        if (codec == "copy" and options.boost == "auto"
+                and src.suffix.lower() == ".mkv"
+                and plan.effect is None and not packed
+                and len(plan.audio) == src_info.audio_tracks
+                and len(plan.subtitles) == src_info.subtitle_tracks):
+            note = format_audio_note(audio_report, 0.0, skipped_rewrite=True)
+            if not note and already_adjusted:
+                note = "Audio already adjusted by Forge (file left untouched)"
+            return ConvertResult(
+                True, "No audio boost needed.", src, 0, warnings,
+                original_path=src, original_size=src_info.size_bytes,
+                audio_note=note,
+                audio_lufs=audio_report.lufs if audio_report else None,
+                audio_true_peak=audio_report.true_peak if audio_report else None,
+                audio_gain_db=0.0, skipped=True,
+            )
 
     # (2) free space
     try:

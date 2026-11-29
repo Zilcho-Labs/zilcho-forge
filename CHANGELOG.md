@@ -4,6 +4,25 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.1.0 (November 28, 2026)
+
+- **Auto audio check and boost.** Added **Auto (boost quiet audio)** to Volume boost (Convert
+  options, Settings defaults, Rules and Try First). Samples five 15-second clips across the video
+  using EBU R128 loudness analysis (median across non-silent clips so a single loud action scene
+  cannot hide a quiet mix), leaves normal-volume tracks untouched, and adds a safely peak-limited
+  boosted AAC default track (keeping the original intact) when audio is below -22 LUFS.
+- **Audio-only pass with smart skip.** Renamed *Clean up tracks only* to **Audio & tracks only
+  (keep video)** so you can check and boost already-converted or non-converted movies without
+  re-encoding video. When an MKV's audio is already normal and no other track changes apply, Forge
+  skips rewriting the file completely.
+- **Quiet Audio Check in Library Health.** New background audio volume scanner (pauses during
+  conversions, skips already-checked unchanged files) that lists quiet videos sorted quietest first
+  with one-click **Boost Selected** queuing.
+- **Loudness readouts.** Measured loudness and applied boost now appear in History, Waiting to
+  Delete, and Try First.
+- **Multi-Restore in Waiting to Delete.** Added **Restore Selected** alongside **Delete Selected**
+  so admins can restore multiple originals at once with confirmation and safe-move checks.
+
 ## 1.0.1 (November 28, 2026)
 
 - **Much faster folder browsing on large libraries.** Opening folders now uses indexed database range lookups, skips loading nested subfolders during folder refresh, skips unpacking audio/subtitle track lists for the folder grid, and caches size-estimate curves across files.

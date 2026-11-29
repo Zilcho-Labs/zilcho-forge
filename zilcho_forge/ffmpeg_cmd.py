@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
+from .audio import format_db
 from .hardware import hw_filter, hw_init_args
 from .options import BOOSTS, ConvertOptions
 from .probe import FORGE_TAG
@@ -101,10 +102,14 @@ def _effect_args(plan: TrackPlan, options: ConvertOptions) -> list[str]:
     if options.level_audio:
         filters.append("dynaudnorm=f=150:g=15")
         done.append("evened out")
-    gain = BOOSTS[options.boost]
-    if gain:
-        filters += [f"volume={gain}dB", "alimiter=limit=0.95"]
-        done.append(f"{gain} dB louder")
+    gain = plan.boost_db if plan.boost_db > 0 else float(BOOSTS[options.boost])
+    if gain > 0:
+        gain_str = format_db(gain)
+        filters += [f"volume={gain_str}dB", "alimiter=limit=0.95"]
+        if options.boost == "auto":
+            done.append(f"auto-boosted (+{gain_str} dB)")
+        else:
+            done.append(f"{gain_str} dB louder")
     title = ", ".join(done)
     args = [f"-c:a:{n}", "aac",
             f"-b:a:{n}", "192k" if plan.effect.channels <= 2 else "384k",
