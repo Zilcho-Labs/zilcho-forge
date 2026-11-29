@@ -531,9 +531,13 @@ class JobQueue:
         if lufs is None:
             return
         try:
+            from .audio import TARGET_LUFS
             st = path.stat()
             gain = float(getattr(result, "audio_gain_db", 0.0) or 0.0)
+            leveled = bool(getattr(result, "audio_leveled", False))
             after_lufs = round(lufs + gain, 1) if gain > 0 else lufs
+            if leveled and after_lufs < TARGET_LUFS:
+                after_lufs = TARGET_LUFS
             self._db.save_audio_check(
                 path, st.st_size, st.st_mtime, after_lufs,
                 getattr(result, "audio_true_peak", None), 0.0, "ok",

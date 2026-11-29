@@ -315,7 +315,7 @@
       <ul class="rows" id="damage-list"></ul>
     </section>
     <section class="glass settings-box" aria-labelledby="audio-check-h">
-      <h3 id="audio-check-h">Quiet Audio Check <span class="tip" aria-label="About the quiet audio check" data-tip="Samples five 15-second clips across each video (audio only, about 1–2 seconds per file) to find movies and shows whose volume is unusually low. Waits while a conversion runs and skips files already checked.">?</span></h3>
+      <h3 id="audio-check-h">Quiet Audio Check <span class="tip" aria-label="About the quiet audio check" data-tip="Samples nine 15-second clips across each video (audio only, about 2–3 seconds per file) to find movies and shows whose volume is unusually low. Waits while a conversion runs and skips files already checked.">?</span></h3>
       <div class="damage-controls" id="audio-check-controls" data-admin>
       <div class="field">
         <label for="audio-check-where">What to check</label>
@@ -334,6 +334,7 @@
       </div>
       <p class="field-note" id="audio-check-text" role="status"></p>
       <div class="conn-actions audio-actions" id="audio-check-actions" hidden>
+        <label class="check"><input type="checkbox" id="audio-boost-level" checked><span>Even out volume (lifts quiet dialogue)</span></label>
         <button type="button" class="btn btn-ghost btn-small" id="audio-sel-all">Select All</button>
         <button type="button" class="btn btn-ghost btn-small" id="audio-sel-clear" hidden>Clear Selection</button>
         <button type="button" class="btn btn-primary btn-small" id="audio-boost-sel" disabled>Boost Selected</button>

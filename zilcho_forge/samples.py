@@ -12,7 +12,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import compare, estimate, prefs, quality
-from .audio import analyze_loudness, default_audio_track_index, format_audio_note
+from .audio import (analyze_loudness, default_audio_track_index,
+                    format_audio_note, source_audio_track_index)
 from .convert import _DV_REFUSE, _colour_tags
 from .db import Database
 from .ffmpeg_cmd import build_command, can_read_on_chip
@@ -250,24 +251,51 @@ class Sampler:
         changes = (plain.audio_langs is not None or plain.sub_langs is not None
                    or plain.level_audio or plain.boost != "off")
         auto_gain = 0.0
+        auto_level = False
         audio_report = None
         audio_tracks = [t for t in info.tracks if t.kind == "audio"]
-        if plain.boost == "auto" and audio_tracks and not any(t.forge for t in audio_tracks):
-            audio_report = analyze_loudness(
-                path, info.duration_s,
-                track_index=default_audio_track_index(info.tracks),
-                threads=threads, should_cancel=sample.stop.is_set,
-            )
-            if sample.stop.is_set():
-                return
+        originals = [t for t in audio_tracks if not t.forge]
+        already_adjusted = any(t.forge for t in audio_tracks)
+        if plain.boost == "auto" and audio_tracks:
+            default_idx = default_audio_track_index(info.tracks)
+            source_idx = source_audio_track_index(info.tracks)
+            if already_adjusted and not plain.level_audio:
+                audio_report = analyze_loudness(
+                    path, info.duration_s,
+                    track_index=default_idx,
+                    threads=threads, should_cancel=sample.stop.is_set,
+                )
+                if sample.stop.is_set():
+                    return
+                if audio_report is not None and audio_report.quiet and originals and source_idx != default_idx:
+                    orig_report = analyze_loudness(
+                        path, info.duration_s,
+                        track_index=source_idx,
+                        threads=threads, should_cancel=sample.stop.is_set,
+                    )
+                    if sample.stop.is_set():
+                        return
+                    if orig_report is not None:
+                        audio_report = orig_report
+            elif originals or not already_adjusted:
+                audio_report = analyze_loudness(
+                    path, info.duration_s,
+                    track_index=source_idx,
+                    threads=threads, should_cancel=sample.stop.is_set,
+                )
+                if sample.stop.is_set():
+                    return
             if audio_report is not None:
                 auto_gain = audio_report.recommended_gain_db
+                auto_level = audio_report.needs_leveling
                 sample.audio_lufs = audio_report.lufs
-        plan = plan_tracks(info.tracks, [], plain, auto_boost_db=auto_gain) if changes else None
+        plan = (plan_tracks(info.tracks, [], plain, auto_boost_db=auto_gain, auto_level=auto_level)
+                if changes else None)
         if plain.boost == "auto" and audio_report is not None:
             applied = plan.boost_db if (plan and plan.effect is not None) else 0.0
+            leveled = bool(plan and plan.effect is not None and (plain.level_audio or plan.auto_level))
             sample.audio_boost = applied
-            sample.audio_note = format_audio_note(audio_report, applied)
+            sample.audio_note = format_audio_note(audio_report, applied, leveled=leveled)
         colour = _colour_tags(path) if info.hdr else None
         chip = switches.gpu_decode and can_read_on_chip(encoder_id, codec, info.video_codec,
                                                         info.bit_depth)

@@ -23,12 +23,14 @@ from .runner import NO_WINDOW
 log = logging.getLogger(__name__)
 
 SAMPLE_S = 15.0
-PLACES = (0.15, 0.30, 0.50, 0.65, 0.80)
+PLACES = (0.10, 0.20, 0.30, 0.40, 0.50, 0.60, 0.70, 0.80, 0.90)
 WHOLE_UNDER_S = 90.0
-QUIET_THRESHOLD_LUFS = -22.0
-TARGET_LUFS = -18.0
+QUIET_THRESHOLD_LUFS = -20.0
+TARGET_LUFS = -16.0
 MIN_GAIN_DB = 2.0
-MAX_GAIN_DB = 12.0
+MAX_GAIN_DB = 16.0
+WIDE_SPREAD_LU = 15.0
+PEAK_HEADROOM_LIMIT_DB = 2.0
 SILENCE_LUFS = -60.0
 SCAN_LIMIT = 500
 
@@ -47,6 +49,8 @@ class LoudnessReport:
     clips_checked: int
     quiet: bool
     recommended_gain_db: float
+    spread_lu: float = 0.0
+    needs_leveling: bool = False
 
 
 def sample_spans(duration_s: float) -> list[tuple[float, float]]:
@@ -112,6 +116,7 @@ def format_audio_note(
     report: LoudnessReport | None,
     applied_gain_db: float | None = None,
     *,
+    leveled: bool = False,
     skipped_rewrite: bool = False,
 ) -> str:
     """Plain-language summary for History and Try First."""
@@ -119,7 +124,10 @@ def format_audio_note(
         return ""
     lufs_str = f"{report.lufs:.1f} LUFS"
     if applied_gain_db and applied_gain_db > 0:
-        return f"Audio: {lufs_str} → boosted +{format_db(applied_gain_db)} dB"
+        suffix = " + evened out" if leveled else ""
+        return f"Audio: {lufs_str} → boosted +{format_db(applied_gain_db)} dB{suffix}"
+    if leveled:
+        return f"Audio: {lufs_str} → evened out"
     if skipped_rewrite:
         return f"Audio: {lufs_str} · OK (volume already fine, file left untouched)"
     return f"Audio: {lufs_str} · OK"
@@ -150,7 +158,7 @@ def measure_clip(
     cmd += [
         "-vn", "-sn", "-dn",
         "-map", stream_spec,
-        "-af", "loudnorm=I=-18:TP=-1.5:LRA=11:print_format=json",
+        "-af", f"loudnorm=I={int(TARGET_LUFS)}:TP=-1.5:LRA=11:print_format=json",
         "-f", "null", "-",
     ]
     try:
@@ -232,12 +240,18 @@ def analyze_loudness(
     med_lufs = round(statistics.median(lufs_values), 1)
     max_peak = round(max(peak_values), 1) if peak_values else None
     gain = recommend_gain(med_lufs)
+    spread = round(max(lufs_values) - min(lufs_values), 1) if len(lufs_values) >= 2 else 0.0
+    wide_range = len(lufs_values) >= 3 and spread >= WIDE_SPREAD_LU
+    peak_tight = max_peak is not None and gain > 0 and (max_peak + gain) > PEAK_HEADROOM_LIMIT_DB
+    needs_level = gain > 0 and (wide_range or peak_tight)
     return LoudnessReport(
         lufs=med_lufs,
         true_peak=max_peak,
         clips_checked=len(lufs_values),
         quiet=gain > 0,
         recommended_gain_db=gain,
+        spread_lu=spread,
+        needs_leveling=needs_level,
     )
 
 
@@ -250,10 +264,21 @@ def default_audio_track_index(tracks) -> int | None:
     return chosen.index
 
 
+def source_audio_track_index(tracks) -> int | None:
+    """Return stream index of the original (non-Forge) audio track to adjust from."""
+    audio = [t for t in (tracks or ()) if getattr(t, "kind", None) == "audio"]
+    if not audio:
+        return None
+    originals = [t for t in audio if not getattr(t, "forge", "")]
+    pool = originals or audio
+    chosen = next((t for t in pool if getattr(t, "default", False)), pool[0])
+    return chosen.index
+
+
 class AudioScan:
     """Background Quiet Audio scanner for the Health tab.
 
-    Samples 5x15s clips per file, pauses while conversions run, skips already-checked
+    Samples 9x15s clips per file, pauses while conversions run, skips already-checked
     unchanged files, and remembers results in SQLite. Read-only: never modifies files.
     """
 

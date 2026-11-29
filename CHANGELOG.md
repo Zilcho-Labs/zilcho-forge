@@ -4,6 +4,12 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.1.1 (November 28, 2026)
+
+- **More thorough Quiet Audio checks and louder auto-boost target.** Now samples nine 15-second clips across each video (every 10% from 10% to 90%) so a couple of loud action scenes cannot hide a quiet movie. Raised the quiet cutoff from -22 to -20 LUFS, raised the target loudness from -18 to -16 LUFS, and raised the auto-boost cap from +12 dB to +16 dB.
+- **Better quiet-dialogue leveling without clipping.** Fixed the filter order when volume boost and **Even out volume** are used together (boost and peak-limit first, then smooth dynamic leveling) so quiet dialogue is lifted cleanly without distorting loud action scenes. Auto-boost also turns on gentle volume leveling automatically when a quiet movie has a very wide gap between quiet and loud scenes, and **Quiet Audio Check** now includes an **Even out volume (lifts quiet dialogue)** checkbox beside **Boost Selected**.
+- **Cleanly re-boost already-adjusted files.** Running a boost or volume leveling again on a file Forge already adjusted now replaces the earlier Forge audio track using the untouched original track (never stacking boosts on top of boosts), while still skipping files whose existing Forge track is already loud enough.
+
 ## 1.1.0 (November 28, 2026)
 
 - **Auto audio check and boost.** Added **Auto (boost quiet audio)** to Volume boost (Convert

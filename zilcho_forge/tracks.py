@@ -16,8 +16,9 @@ _NEIGHBOUR_EXTENSIONS = {".mkv", ".mp4", ".avi", ".mov", ".m4v", ".ts", ".wmv", 
 _SDH = {"sdh", "cc"}
 _KEPT_ALL_AUDIO = ("None of the audio languages you ticked are in this video, so all of its "
                    "audio was kept.")
-_ALREADY_ADJUSTED = ("This video already has an adjusted sound track made by Forge, so "
-                     "another was not added.")
+_ALREADY_ADJUSTED = ("This video only has a Forge-adjusted sound track (no untouched original), "
+                     "so another was not added.")
+_REPLACED_ADJUSTED = ("Replaced the previous Forge audio track using the untouched original audio.")
 # how far past the end of the video a packed subtitle line may run
 SUBTITLE_TAIL_S = 0.05
 
@@ -40,6 +41,7 @@ class TrackPlan:
     effect: Track | None  # the audio track that gets an extra, adjusted copy
     warnings: list[str]
     boost_db: float = 0.0  # resolved loudness gain in dB (manual or auto)
+    auto_level: bool = False  # True when auto-boost also enables gentle dynamic leveling
 
     @property
     def expected_audio(self) -> int:
@@ -151,7 +153,8 @@ def _wanted(langs: tuple[str, ...] | None) -> set[str] | None:
 
 
 def plan_tracks(tracks: Iterable[Track], sidecars: Iterable[Sidecar],
-                options: ConvertOptions, auto_boost_db: float = 0.0) -> TrackPlan:
+                options: ConvertOptions, auto_boost_db: float = 0.0,
+                auto_level: bool = False) -> TrackPlan:
     tracks = list(tracks)
     audio_langs, sub_langs = _wanted(options.audio_langs), _wanted(options.sub_langs)
     warnings: list[str] = []
@@ -165,11 +168,20 @@ def plan_tracks(tracks: Iterable[Track], sidecars: Iterable[Sidecar],
     packed = [s for s in sidecars
               if options.pack_subtitles and (sub_langs is None or s.language in sub_langs)]
     gain = float(auto_boost_db) if options.boost == "auto" else float(BOOSTS[options.boost])
+    want_level = bool(options.level_audio or (options.boost == "auto" and auto_level))
     effect = None
-    if audio and (options.level_audio or gain > 0):
-        if any(t.forge for t in audio):  # doing it again would stack the effect
-            warnings.append(_ALREADY_ADJUSTED)
+    if audio and (want_level or gain > 0):
+        originals = [t for t in audio if not t.forge]
+        prior_forge = [t for t in audio if t.forge]
+        if originals:
+            audio = originals  # drop any earlier Forge track so the new one replaces it cleanly
+            effect = next((t for t in originals if t.default), originals[0])
+            if prior_forge:
+                warnings.append(_REPLACED_ADJUSTED)
         else:
-            effect = next((t for t in audio if t.default), audio[0])
-    return TrackPlan(audio, subtitles, packed, effect, warnings,
-                     boost_db=gain if effect is not None else 0.0)
+            warnings.append(_ALREADY_ADJUSTED)
+    return TrackPlan(
+        audio, subtitles, packed, effect, warnings,
+        boost_db=gain if effect is not None else 0.0,
+        auto_level=bool(effect is not None and options.boost == "auto" and auto_level),
+    )

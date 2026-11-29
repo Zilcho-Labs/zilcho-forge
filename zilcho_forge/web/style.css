@@ -512,7 +512,8 @@ input[type="text"], input[type="password"], input[type="email"] { max-width: 100
 /* ---------- accounts and roles ---------- */
 body.role-user [data-admin] { display: none !important; }
 .damage-controls { display: flex; flex-direction: column; gap: 12px; }
-.audio-actions { margin: 8px 0 4px; flex-wrap: wrap; }
+.audio-actions { margin: 8px 0 4px; flex-wrap: wrap; align-items: center; }
+.audio-actions .check { flex-basis: 100%; margin: 0 0 2px; }
 .audio-row { gap: 4px; }
 .audio-row.selected { background: rgba(96, 165, 250, 0.12); border-radius: 8px; padding: 6px 8px; }
 .audio-pick { display: flex; align-items: center; gap: 8px; cursor: pointer; }

@@ -202,7 +202,7 @@ def test_effect_track_arguments(channels, rate):
     assert _pairs(cmd, "-c:a") == ["copy"] and _pairs(cmd, "-c:a:2") == ["aac"]
     assert _pairs(cmd, "-b:a:2") == [rate]
     assert _pairs(cmd, "-filter:a:2") == [
-        "dynaudnorm=f=150:g=15,volume=6dB,alimiter=limit=0.95"]
+        "volume=6dB,alimiter=limit=0.95,dynaudnorm=f=250:g=15:p=0.9:m=6"]
     assert _pairs(cmd, "-disposition:a:0") == ["-default"]
     assert _pairs(cmd, "-disposition:a:1") == ["-default"]
     assert _pairs(cmd, "-disposition:a:2") == ["default"]
@@ -381,12 +381,17 @@ def test_a_wrong_length_header_loses_nothing(tmp_path, codec):
     assert _frames(tmp_path / "y.mkv") == _frames(src) == 100
 
 
-def test_the_adjusted_track_is_marked_and_not_made_twice(tmp_path):
+def test_the_adjusted_track_is_replaced_cleanly_from_original(tmp_path):
     src = make_multitrack(tmp_path / "a.mkv")
     options = ConvertOptions(boost="medium")
     _, first, _ = _run(src, tmp_path / "one.mkv", options)
     assert [bool(t.forge) for t in _of(first, "audio")] == [False, False, True]
-    _, second, plan = _run(tmp_path / "one.mkv", tmp_path / "two.mkv", options)
-    assert plan.effect is None and any("already" in w for w in plan.warnings)
+    _, second, plan = _run(tmp_path / "one.mkv", tmp_path / "two.mkv", ConvertOptions(boost="high"))
+    assert plan.effect is not None and not plan.effect.forge
+    assert any("Replaced the previous Forge audio track" in w for w in plan.warnings)
     assert [bool(t.forge) for t in _of(second, "audio")] == [False, False, True]
     assert [t.default for t in _of(second, "audio")] == [False, False, True]
+    assert "9 dB" in _of(second, "audio")[2].title
+    # Original tracks remain bit-for-bit untouched
+    for n in (0, 1):
+        assert _packets(src, f"0:a:{n}") == _packets(tmp_path / "two.mkv", f"0:a:{n}")

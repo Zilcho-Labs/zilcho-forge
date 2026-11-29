@@ -2491,12 +2491,14 @@ function audioCheckAction(path, body) {
 async function onBoostQuietSelected() {
   const paths = [...audioSel];
   if (!paths.length) return;
+  const levelAudio = !!($("audio-boost-level") && $("audio-boost-level").checked);
   await guarded(async () => {
     const r = await post("/api/queue", {
       paths,
       codec: "copy",
       encoder: "cpu",
       boost: "auto",
+      level_audio: levelAudio,
       rename: false,
       unmonitor: false,
     });
@@ -2505,7 +2507,7 @@ async function onBoostQuietSelected() {
     for (const box of $("audio-check-list").querySelectorAll('input[type="checkbox"]')) box.checked = false;
     for (const row of $("audio-check-list").children) row.classList.remove("selected");
     const msg = r.queued
-      ? "Queued " + r.queued + " " + plural(r.queued, "video", "videos") + " for auto audio boost (video untouched)."
+      ? "Queued " + r.queued + " " + plural(r.queued, "video", "videos") + " for auto audio boost" + (levelAudio ? " & volume leveling" : "") + " (video untouched)."
       : "Those videos are already queued.";
     toast(msg, r.queued ? "ok" : "");
     refreshQueue().catch(() => {});

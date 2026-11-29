@@ -99,17 +99,29 @@ def _effect_args(plan: TrackPlan, options: ConvertOptions) -> list[str]:
     """Encode the extra audio copy with the chosen effects and make it the one that plays."""
     n = len(plan.audio)  # its position among the output's audio tracks
     filters, done = [], []
-    if options.level_audio:
-        filters.append("dynaudnorm=f=150:g=15")
-        done.append("evened out")
+    leveled = bool(options.level_audio or plan.auto_level)
     gain = plan.boost_db if plan.boost_db > 0 else float(BOOSTS[options.boost])
-    if gain > 0:
+    if gain > 0 and leveled:
+        # Boost & peak-limit BEFORE dynamic leveling so dynaudnorm lifts quiet dialogue
+        # smoothly without pushing already-normalized peaks into brickwall clipping.
+        gain_str = format_db(gain)
+        filters += [f"volume={gain_str}dB", "alimiter=limit=0.95",
+                    "dynaudnorm=f=250:g=15:p=0.9:m=6"]
+        if options.boost == "auto":
+            done.append(f"auto-boosted (+{gain_str} dB)")
+        else:
+            done.append(f"{gain_str} dB louder")
+        done.append("evened out")
+    elif gain > 0:
         gain_str = format_db(gain)
         filters += [f"volume={gain_str}dB", "alimiter=limit=0.95"]
         if options.boost == "auto":
             done.append(f"auto-boosted (+{gain_str} dB)")
         else:
             done.append(f"{gain_str} dB louder")
+    elif leveled:
+        filters.append("dynaudnorm=f=150:g=15")
+        done.append("evened out")
     title = ", ".join(done)
     args = [f"-c:a:{n}", "aac",
             f"-b:a:{n}", "192k" if plan.effect.channels <= 2 else "384k",

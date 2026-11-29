@@ -542,7 +542,7 @@ def test_a_second_run_adds_no_second_adjusted_track_or_subtitle(env):
     assert second.ok, (second.reason, second.detail)
     info = probe(src)
     assert (info.audio_tracks, info.subtitle_tracks) == (2, 1)
-    assert any("adjusted" in w and "already" in w for w in second.warnings)
+    assert any("Replaced the previous Forge audio track" in w for w in second.warnings)
     assert any("a.en.srt" in w and "already" in w for w in second.warnings)
     assert car.read_bytes() == SRT
 

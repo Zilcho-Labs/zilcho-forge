@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from .audio import (analyze_loudness, default_audio_track_index,
-                    format_audio_note)
+                    format_audio_note, source_audio_track_index)
 from .ffmpeg_cmd import build_command, can_read_on_chip
 from .options import ConvertOptions
 from .probe import MediaInfo, ProbeError, probe
@@ -76,6 +76,7 @@ class ConvertResult:
     audio_lufs: float | None = None
     audio_true_peak: float | None = None
     audio_gain_db: float = 0.0
+    audio_leveled: bool = False
     skipped: bool = False         # True when audio-only check needed no file rewrite
 
 
@@ -304,6 +305,8 @@ def convert_file(
                 result.audio_true_peak = owned["audio_true_peak"]
             if owned.get("audio_gain_db"):
                 result.audio_gain_db = owned["audio_gain_db"]
+            if owned.get("audio_leveled"):
+                result.audio_leveled = owned["audio_leveled"]
         return result
     finally:
         _remove(temp_file)
@@ -410,30 +413,66 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
     if _changes_tracks(options):
         sidecars = find_sidecars(src) if options.pack_subtitles else []
         audio_tracks = [t for t in src_info.tracks if t.kind == "audio"]
+        originals = [t for t in audio_tracks if not t.forge]
         already_adjusted = any(t.forge for t in audio_tracks)
         audio_report = None
         auto_gain = 0.0
-        if options.boost == "auto" and audio_tracks and not already_adjusted:
+        auto_level = False
+        if options.boost == "auto" and audio_tracks:
             on_stage("checking_audio")
-            audio_report = analyze_audio(
-                src, src_info.duration_s,
-                track_index=default_audio_track_index(src_info.tracks),
-                threads=threads, on_progress=on_progress, should_cancel=should_cancel,
-            )
-            if cancelled():
-                return gone()
-            if audio_report is None:
-                warnings.append("Audio loudness could not be measured, so the original sound was kept.")
-            else:
-                auto_gain = audio_report.recommended_gain_db
-                owned["audio_lufs"] = audio_report.lufs
-                owned["audio_true_peak"] = audio_report.true_peak
-        plan = plan_tracks(src_info.tracks, sidecars, options, auto_boost_db=auto_gain)
+            default_idx = default_audio_track_index(src_info.tracks)
+            source_idx = source_audio_track_index(src_info.tracks)
+            if already_adjusted and not options.level_audio:
+                # Check the active Forge track first; if it is already loud enough, skip work.
+                audio_report = analyze_audio(
+                    src, src_info.duration_s,
+                    track_index=default_idx,
+                    threads=threads, on_progress=on_progress, should_cancel=should_cancel,
+                )
+                if cancelled():
+                    return gone()
+                if audio_report is None:
+                    warnings.append("Audio loudness could not be measured, so the original sound was kept.")
+                elif audio_report.quiet and originals and source_idx != default_idx:
+                    # Still quiet: measure the untouched original so we rebuild cleanly without stacking.
+                    orig_report = analyze_audio(
+                        src, src_info.duration_s,
+                        track_index=source_idx,
+                        threads=threads, on_progress=on_progress, should_cancel=should_cancel,
+                    )
+                    if cancelled():
+                        return gone()
+                    if orig_report is not None:
+                        audio_report = orig_report
+                if audio_report is not None:
+                    auto_gain = audio_report.recommended_gain_db
+                    auto_level = audio_report.needs_leveling
+                    owned["audio_lufs"] = audio_report.lufs
+                    owned["audio_true_peak"] = audio_report.true_peak
+            elif originals or not already_adjusted:
+                audio_report = analyze_audio(
+                    src, src_info.duration_s,
+                    track_index=source_idx,
+                    threads=threads, on_progress=on_progress, should_cancel=should_cancel,
+                )
+                if cancelled():
+                    return gone()
+                if audio_report is None:
+                    warnings.append("Audio loudness could not be measured, so the original sound was kept.")
+                else:
+                    auto_gain = audio_report.recommended_gain_db
+                    auto_level = audio_report.needs_leveling
+                    owned["audio_lufs"] = audio_report.lufs
+                    owned["audio_true_peak"] = audio_report.true_peak
+        plan = plan_tracks(src_info.tracks, sidecars, options,
+                           auto_boost_db=auto_gain, auto_level=auto_level)
         warnings.extend(plan.warnings)
         if options.boost == "auto":
             applied = plan.boost_db if plan.effect is not None else 0.0
+            leveled = bool(plan.effect is not None and (options.level_audio or plan.auto_level))
             owned["audio_gain_db"] = applied
-            owned["audio_note"] = format_audio_note(audio_report, applied)
+            owned["audio_leveled"] = leveled
+            owned["audio_note"] = format_audio_note(audio_report, applied, leveled=leveled)
         inside_already = {t.forge for t in plan.subtitles if t.forge}
         for car in plan.packed:
             try:

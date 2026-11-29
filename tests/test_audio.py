@@ -37,10 +37,10 @@ def _info(path: Path, duration_s=5400.0, tracks=None, size_bytes=1024):
 def test_sample_spans_short_vs_long():
     assert audio.sample_spans(45.0) == [(0.0, 45.0)]
     spans = audio.sample_spans(6000.0)
-    assert len(spans) == 5
+    assert len(spans) == 9
     starts = [s for s, _ in spans]
     lengths = [l for _, l in spans]
-    assert starts == [900.0, 1800.0, 3000.0, 3900.0, 4800.0]
+    assert starts == [600.0, 1200.0, 1800.0, 2400.0, 3000.0, 3600.0, 4200.0, 4800.0, 5400.0]
     assert all(l == 15.0 for l in lengths)
 
 
@@ -59,26 +59,45 @@ def test_parse_loudnorm_json():
 
 def test_recommend_gain_thresholds_and_cap():
     assert audio.recommend_gain(-16.5) == 0.0
-    assert audio.recommend_gain(-22.0) == 0.0
-    assert audio.recommend_gain(-26.5) == 8.5
-    assert audio.recommend_gain(-38.0) == 12.0  # capped safely at MAX_GAIN_DB
+    assert audio.recommend_gain(-20.0) == 0.0
+    assert audio.recommend_gain(-20.5) == 4.5
+    assert audio.recommend_gain(-26.5) == 10.5
+    assert audio.recommend_gain(-38.0) == 16.0  # capped safely at MAX_GAIN_DB
     assert audio.recommend_gain(-70.0) == 0.0   # silence left alone
 
 
 def test_analyze_loudness_median_ignores_loud_action_spike_and_silence():
-    # 4 quiet clips + 1 loud action burst -> median stays quiet (-28.5 LUFS)!
-    readings = iter([(-29.0, -5.0), (-11.0, -0.5), (-28.5, -4.0), (-70.0, -70.0), (-28.0, -3.5)])
+    # Quiet movie with 1 loud action burst + 1 silent clip -> median stays quiet (-28.2 LUFS)
+    # and wide spread triggers auto-leveling.
+    readings = iter([
+        (-29.0, -5.0), (-11.0, -0.5), (-28.5, -4.0), (-70.0, -70.0), (-28.0, -3.5),
+        (-30.0, -6.0), (-27.5, -3.0), (-29.5, -5.5), (-26.0, -2.5),
+    ])
 
     def fake_measure(path, track_index, start, length, threads, should_cancel=None):
         return next(readings)
 
     report = audio.analyze_loudness(Path("movie.mkv"), 6000.0, measure=fake_measure)
     assert report is not None
-    assert report.clips_checked == 4  # -70.0 silence ignored
-    assert report.lufs == -28.2       # median of [-29.0, -28.5, -28.0, -11.0] = -28.25 -> -28.2
+    assert report.clips_checked == 8  # -70.0 silence ignored
+    assert report.lufs == -28.2       # median of 8 non-silent clips
     assert report.true_peak == -0.5
     assert report.quiet is True
-    assert report.recommended_gain_db == 10.2
+    assert report.recommended_gain_db == 12.2
+    assert report.spread_lu == 19.0
+    assert report.needs_leveling is True
+
+
+def test_analyze_loudness_even_quiet_mix_does_not_need_leveling():
+    # Uniformly quiet mix with plenty of peak headroom -> flat gain, no leveling needed.
+    readings = iter([(-24.0, -14.0)] * 9)
+    report = audio.analyze_loudness(Path("even.mkv"), 6000.0,
+                                    measure=lambda *a, **kw: next(readings))
+    assert report is not None
+    assert report.quiet is True
+    assert report.recommended_gain_db == 8.0
+    assert report.spread_lu == 0.0
+    assert report.needs_leveling is False
 
 
 def test_plan_tracks_and_ffmpeg_cmd_for_auto_boost():
@@ -90,10 +109,11 @@ def test_plan_tracks_and_ffmpeg_cmd_for_auto_boost():
     assert plan_ok.effect is None
     assert plan_ok.boost_db == 0.0
 
-    # Quiet audio -> adds AAC auto-boosted track + peak limiter, keeps original untouched
-    plan_q = plan_tracks(tracks, [], opts, auto_boost_db=8.5)
+    # Quiet even audio -> adds AAC auto-boosted track + peak limiter, keeps original untouched
+    plan_q = plan_tracks(tracks, [], opts, auto_boost_db=8.5, auto_level=False)
     assert plan_q.effect == tracks[0]
     assert plan_q.boost_db == 8.5
+    assert plan_q.auto_level is False
     cmd = build_command(Path("in.mkv"), Path("out.mkv"), "copy", "cpu", 2,
                         options=opts, plan=plan_q, duration_s=100.0)
     assert "-c:v" in cmd and cmd[cmd.index("-c:v") + 1] == "copy"
@@ -101,11 +121,29 @@ def test_plan_tracks_and_ffmpeg_cmd_for_auto_boost():
     assert cmd[cmd.index("-filter:a:1") + 1] == "volume=8.5dB,alimiter=limit=0.95"
     assert "title=Auto-boosted (+8.5 dB)" in cmd
 
-    # Already Forge-adjusted -> never stacks boost
-    adjusted = [_audio_track(index=1), _audio_track(index=2, forge="adjusted")]
-    plan_dup = plan_tracks(adjusted, [], opts, auto_boost_db=8.5)
+    # Quiet wide-dynamic-range audio -> boost+limit FIRST, then smooth dynaudnorm
+    plan_wide = plan_tracks(tracks, [], opts, auto_boost_db=16.0, auto_level=True)
+    assert plan_wide.auto_level is True
+    cmd_wide = build_command(Path("in.mkv"), Path("out.mkv"), "copy", "cpu", 2,
+                             options=opts, plan=plan_wide, duration_s=100.0)
+    assert cmd_wide[cmd_wide.index("-filter:a:1") + 1] == (
+        "volume=16dB,alimiter=limit=0.95,dynaudnorm=f=250:g=15:p=0.9:m=6"
+    )
+    assert "title=Auto-boosted (+16 dB), evened out" in cmd_wide
+
+    # Already Forge-adjusted with untouched original -> replaces old Forge track from original
+    adjusted = [_audio_track(index=1, default=False), _audio_track(index=2, default=True, forge="adjusted")]
+    plan_rep = plan_tracks(adjusted, [], opts, auto_boost_db=12.0, auto_level=True)
+    assert plan_rep.audio == [adjusted[0]]
+    assert plan_rep.effect == adjusted[0]
+    assert plan_rep.expected_audio == 2
+    assert any("Replaced the previous Forge audio track" in w for w in plan_rep.warnings)
+
+    # Only Forge-adjusted track (no untouched original) -> refuses to stack
+    forge_only = [_audio_track(index=1, forge="adjusted")]
+    plan_dup = plan_tracks(forge_only, [], opts, auto_boost_db=8.5)
     assert plan_dup.effect is None
-    assert any("already has an adjusted sound track" in w for w in plan_dup.warnings)
+    assert any("no untouched original" in w for w in plan_dup.warnings)
 
 
 def test_convert_file_auto_boost_smart_skips_when_already_ok(tmp_path, monkeypatch):
@@ -119,7 +157,7 @@ def test_convert_file_auto_boost_smart_skips_when_already_ok(tmp_path, monkeypat
         called.append(True)
         raise AssertionError("ffmpeg encode should not run when no boost is needed")
 
-    ok_report = audio.LoudnessReport(lufs=-17.2, true_peak=-1.5, clips_checked=5,
+    ok_report = audio.LoudnessReport(lufs=-17.2, true_peak=-1.5, clips_checked=9,
                                      quiet=False, recommended_gain_db=0.0)
     res = convert_file(
         src, "copy", "cpu", tmp_path / "tmp", False, 2,
@@ -132,6 +170,75 @@ def test_convert_file_auto_boost_smart_skips_when_already_ok(tmp_path, monkeypat
     assert not called
     assert "already fine" in res.audio_note
     assert res.audio_lufs == -17.2
+
+
+def test_convert_file_skips_already_adjusted_file_when_forge_track_is_ok(tmp_path, monkeypatch):
+    src = tmp_path / "good_forge.mkv"
+    src.write_bytes(b"0" * 1024)
+    tracks = (_audio_track(index=1, default=False), _audio_track(index=2, default=True, forge="adjusted"))
+    monkeypatch.setattr("zilcho_forge.convert.probe", lambda p: _info(Path(p), tracks=tracks))
+
+    measured_tracks = []
+
+    def fake_analyze(path, dur, track_index=None, **kw):
+        measured_tracks.append(track_index)
+        return audio.LoudnessReport(lufs=-15.5, true_peak=-1.0, clips_checked=9,
+                                    quiet=False, recommended_gain_db=0.0)
+
+    res = convert_file(
+        src, "copy", "cpu", tmp_path / "tmp", False, 2,
+        run_encode=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not encode")),
+        options=ConvertOptions(boost="auto"),
+        analyze_audio=fake_analyze,
+    )
+    assert res.ok is True
+    assert res.skipped is True
+    assert measured_tracks == [2]  # checked active Forge track and stopped
+
+
+def test_convert_file_reboosts_already_adjusted_file_from_original_when_still_quiet(tmp_path, monkeypatch):
+    src = tmp_path / "still_quiet.mkv"
+    src.write_bytes(b"0" * 1024)
+    tracks = (_audio_track(index=1, default=False), _audio_track(index=2, default=True, forge="adjusted"))
+    monkeypatch.setattr("zilcho_forge.convert.probe", lambda p: _info(Path(p), tracks=tracks))
+
+    measured_tracks = []
+
+    def fake_analyze(path, dur, track_index=None, **kw):
+        measured_tracks.append(track_index)
+        if track_index == 2:
+            # Active Forge track is still too quiet
+            return audio.LoudnessReport(lufs=-25.2, true_peak=-0.4, clips_checked=9,
+                                        quiet=True, recommended_gain_db=9.2,
+                                        spread_lu=25.0, needs_leveling=True)
+        # Untouched original track
+        return audio.LoudnessReport(lufs=-35.0, true_peak=-8.5, clips_checked=9,
+                                    quiet=True, recommended_gain_db=16.0,
+                                    spread_lu=25.0, needs_leveling=True)
+
+    seen_cmd = []
+
+    def fake_encode(cmd, *a, **kw):
+        seen_cmd.extend(cmd)
+        # Return cancel-like failure after capturing cmd so we don't need real ffmpeg media
+        return SimpleNamespace(returncode=1, cancelled=True, timed_out=False, stderr="", frames=0)
+
+    res = convert_file(
+        src, "copy", "cpu", tmp_path / "tmp", False, 2,
+        run_encode=fake_encode,
+        options=ConvertOptions(boost="auto"),
+        analyze_audio=fake_analyze,
+    )
+    assert measured_tracks == [2, 1]  # checked Forge track, saw quiet, then measured original
+    assert "-map" in seen_cmd
+    # Mapped original track 0:1 twice (original copy + fresh boosted copy), dropped old 0:2
+    maps = [seen_cmd[i + 1] for i, a in enumerate(seen_cmd) if a == "-map"]
+    assert maps == ["0:v", "0:1", "0:1", "0:t?"]
+    assert seen_cmd[seen_cmd.index("-filter:a:1") + 1] == (
+        "volume=16dB,alimiter=limit=0.95,dynaudnorm=f=250:g=15:p=0.9:m=6"
+    )
+    assert res.audio_leveled is True
+    assert "+16 dB + evened out" in res.audio_note
 
 
 def test_audio_scan_sorts_quietest_first_and_skips_unchanged(tmp_path):
