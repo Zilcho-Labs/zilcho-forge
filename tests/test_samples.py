@@ -73,7 +73,7 @@ def test_command_with_and_without_a_span(tmp_path):
     assert cut[cut.index("-ss") + 1] == "5.000" and cut[cut.index("-t") + 1] == "10.000"
     assert cut[-1] == plain[-1]
     without = list(cut)
-    fonts = without.index("-0:t") - 1  # samples leave the attachments out
+    fonts = without.index("-0:t?") - 1  # samples leave the attachments out
     del without[fonts:fonts + 2]
     for flag in ("-ss", "-t"):
         i = without.index(flag)

@@ -755,6 +755,7 @@ def build_router(state) -> APIRouter:
             "audio_note": j.audio_note,
             "subs": j.options.subs, "subs_state": j.subs_state,
             "reason": j.reason, "warnings": j.warnings, "bytes_saved": j.bytes_saved,
+            "detail": j.detail if j.status == "failed" and (user.is_admin or j.user_id == user.id) else "",
             "original_size": j.original_size, "new_size": j.new_size,
             "created_at": j.created_at, "started_at": j.started_at,
             "finished_at": j.finished_at,

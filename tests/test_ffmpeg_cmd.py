@@ -33,9 +33,10 @@ def test_paths_with_spaces_stay_single_args():
     assert cmd[-1] == str(dst)
 
 
-def test_maps_all_streams():
+def test_maps_playable_video_audio_subtitles_and_attachments():
     cmd = build_command(SRC, DST, "hevc", "cpu", 2)
-    assert _after(cmd, "-map") == "0"
+    i = cmd.index("-map")
+    assert cmd[i:i + 8] == ["-map", "0:V", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?"]
     assert _after(cmd, "-c:a") == "copy"
     assert _after(cmd, "-c:s") == "copy"
     assert _after(cmd, "-map_metadata") == "0"
@@ -167,12 +168,6 @@ def test_colour_tags_all_encoders():
         assert _after(cmd, "-colorspace") == "bt2020nc"
 
 
-def test_data_streams_excluded():
-    cmd = build_command(SRC, DST, "hevc", "cpu", 2)
-    i = cmd.index("-map")
-    assert cmd[i:i + 4] == ["-map", "0", "-map", "-0:d"]
-
-
 def test_subtitle_modes():
     assert _after(build_command(SRC, DST, "hevc", "cpu", 2), "-c:s") == "copy"
     assert _after(build_command(SRC, DST, "hevc", "cpu", 2, subtitle_mode="srt"), "-c:s") == "srt"
@@ -216,11 +211,12 @@ def test_default_options_give_todays_command(enc, codec):
         == build_command(SRC, DST, codec, enc, 2, device=DEV)
 
 
-def test_default_commands_are_literally_unchanged():
+def test_default_hevc_commands():
     o = ConvertOptions()
     assert build_command(SRC, DST, "hevc", "cpu", 4, options=o) == [
         "ffmpeg", "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1",
-        "-threads", "4", "-i", str(SRC), "-map", "0", "-map", "-0:d", "-map_metadata", "0",
+        "-threads", "4", "-i", str(SRC), "-map", "0:V", "-map", "0:a?", "-map", "0:s?",
+        "-map", "0:t?", "-map_metadata", "0",
         "-c:v", "libx265", "-crf", "22", "-preset", "medium",
         "-x265-params", "log-level=error:pools=4:frame-threads=2",
         "-c:a", "copy", "-c:s", "copy", "-threads", "4", str(DST)]

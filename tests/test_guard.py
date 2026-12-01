@@ -173,6 +173,26 @@ def test_every_admin_route_refuses_a_user(app):
         assert reply.json()["detail"] == "Only an admin can do that."
 
 
+def test_job_failure_details_are_shown_to_the_submitter_and_admin(app):
+    admin = set_up(app)
+    owner = signed_in(app, "sam")
+    other = signed_in(app, "lee")
+    owner_id = owner.get("/api/me").json()["id"]
+    db = app.state.db
+    job_id = db.add_job("movie.mkv", "hevc", "cpu", False, None, 0, 100,
+                        user_id=owner_id)
+    db.update_job(job_id, status="failed", reason="Playback check failed.",
+                  detail="Decoder error.")
+    for endpoint in ("/api/queue", "/api/history"):
+        if endpoint == "/api/history":
+            db.update_job(job_id, archived=1)
+        for client, expected_detail in ((admin, "Decoder error."), (owner, "Decoder error."),
+                                        (other, "")):
+            job = client.get(endpoint).json()["jobs"][0]
+            assert job["detail"] == expected_detail
+            assert job["reason"] == "Playback check failed."
+
+
 def test_every_other_route_refuses_the_signed_out(app):
     set_up(app)
     stranger = TestClient(app)

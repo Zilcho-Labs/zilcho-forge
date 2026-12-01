@@ -1,5 +1,6 @@
 """Behaviour that differs between ffmpeg releases. The Docker image has its own ffmpeg, so
 run these there as well as on a development PC."""
+import json
 import random
 import subprocess
 from pathlib import Path
@@ -13,7 +14,7 @@ from zilcho_forge.probe import probe
 
 RATES = ["24000/1001", "24", "25"]
 SECONDS = 5
-FAILED_PLAYBACK = "The new file did not play all the way through."
+FAILED_PLAYBACK = "The new video failed the playback check. The original was left alone."
 
 
 def _clip(path, rate, subs=False):
@@ -37,6 +38,31 @@ def _clip(path, rate, subs=False):
 def _convert(tmp_path, src, options=None, **kw):
     return convert_file(src, "hevc", "cpu", tmp_path / "temp", False, 2,
                         options=options or ConvertOptions(speed="veryfast"), **kw)
+
+
+def test_mkv_cover_art_is_not_sent_to_the_video_encoder(tmp_path):
+    clip = _clip(tmp_path / "clip.mp4", "24")
+    cover = tmp_path / "cover.jpg"
+    src = tmp_path / "movie.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-frames:v", "1",
+                    str(cover)], check=True, capture_output=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-c", "copy",
+                    "-attach", str(cover), "-metadata:s:t:0", "mimetype=image/jpeg",
+                    str(src)], check=True, capture_output=True)
+
+    def video_streams(path):
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v",
+             "-show_entries", "stream=codec_name:stream_disposition=attached_pic",
+             "-of", "json", str(path)], check=True, capture_output=True)
+        return [(stream["codec_name"], stream["disposition"]["attached_pic"])
+                for stream in json.loads(result.stdout)["streams"]]
+
+    assert video_streams(src) == [("h264", 0), ("mjpeg", 1)]
+    result = _convert(tmp_path, src, ConvertOptions(speed="veryfast", boost="medium"))
+    assert result.ok, (result.reason, result.detail)
+    assert video_streams(result.new_path) == [("hevc", 0)]
+    assert probe(result.new_path).audio_tracks == 2
 
 
 @pytest.mark.parametrize("rate", RATES)
@@ -96,7 +122,39 @@ def test_a_spoiled_new_file_never_replaces_the_original(tmp_path, spoil):
 
     res = _convert(tmp_path, src, run_encode=encode_then_spoil, full_check=True)
     assert not res.ok and res.reason == FAILED_PLAYBACK, (res.reason, res.detail)
+    assert res.detail
     assert src.read_bytes() == original
+
+
+@pytest.mark.parametrize("damaged_input", [False, True])
+def test_playback_timestamp_error_only_suggests_clean_copy_for_damaged_input(
+        tmp_path, monkeypatch, damaged_input):
+    src = _clip(tmp_path / "a.mp4", "24000/1001")
+    encoded_output = _clip(tmp_path / "output.mp4", "24000/1001").read_bytes()
+    if damaged_input:
+        positions = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+             "-show_entries", "packet=pos", "-of", "csv=p=0", str(src)],
+            check=True, capture_output=True, text=True).stdout.splitlines()
+        with src.open("r+b") as file:
+            file.seek(int(positions[30]))
+            file.write(bytes(4))
+    source = src.read_bytes()
+
+    def fake_encode(cmd, *_args):
+        Path(cmd[-1]).write_bytes(encoded_output)
+        return cv.EncodeOutcome(0, "", False)
+
+    error = "Application provided invalid, non monotonically increasing dts"
+    monkeypatch.setattr(cv, "_playback_problem", lambda *a, **k: error)
+    result = convert_file(src, "copy", "cpu", tmp_path / "temp", False, 2,
+                          run_encode=fake_encode, full_check=True)
+    assert not result.ok
+    assert error in result.detail
+    expected = "clean copy" if damaged_input else "timestamp error"
+    assert expected in result.reason
+    assert ("Original file:" in result.detail) == damaged_input
+    assert src.read_bytes() == source
 
 
 @pytest.mark.parametrize("rate", RATES)

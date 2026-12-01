@@ -63,7 +63,8 @@ def _video_args(codec: str, encoder_id: str, options: ConvertOptions) -> list[st
 
 def _map_args(plan: TrackPlan) -> list[str]:
     """Picture, then each kept audio track (the adjusted copy last), subtitles, attachments."""
-    args = ["-map", "0:v"]
+    # Uppercase V selects video streams without embedded cover images.
+    args = ["-map", "0:V"]
     for t in plan.audio + ([plan.effect] if plan.effect else []):
         args += ["-map", f"0:{t.index}"]
     for t in plan.subtitles:
@@ -163,7 +164,8 @@ def build_command(
     start: float | None = None,
     seconds: float | None = None,
 ) -> list[str]:
-    """With no `plan` every stream except data streams is kept; `subtitle_codecs` then names
+    """With no `plan` keep video, audio, subtitles and attachments. Embedded cover images
+    are excluded from video conversion. `subtitle_codecs` names
     the source's subtitle tracks in order. A plan that packs subtitle files needs the video's
     length (`duration_s`)."""
     options = options or ConvertOptions()
@@ -200,9 +202,9 @@ def build_command(
         # file states the wrong length.
         cmd += ["-f", "srt" if car.path.suffix.lower() == ".srt" else "ass",
                 "-t", f"{duration_s + SUBTITLE_TAIL_S:.3f}", "-i", str(car.path)]
-    cmd += _map_args(plan) if plan else ["-map", "0", "-map", "-0:d"]
+    cmd += _map_args(plan) if plan else ["-map", "0:V", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?"]
     if start is not None:  # fonts and the like would be counted in every sample
-        cmd += ["-map", "-0:t"]
+        cmd += ["-map", "-0:t?"]
     cmd += ["-map_metadata", "0"]
     for key, value in (tags or {}).items():
         cmd += ["-metadata", f"{key}={value}"]

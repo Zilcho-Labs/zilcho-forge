@@ -4,6 +4,12 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.1.2 (November 30, 2026)
+
+- Fixed conversions that failed when embedded cover images were sent to the movie encoder. Forge keeps the cover images in the original file and omits them from the new video.
+- Queue and History now show expandable technical details for failed jobs when Forge has them. Forge also saves errors from the playback check and identifies Intel Quick Sync encoder startup failures.
+- Forge explains detected timestamp errors and tells you to try a clean copy when it finds damaged video data in the original.
+
 ## 1.1.1 (November 28, 2026)
 
 - **More thorough Quiet Audio checks and louder auto-boost target.** Now samples nine 15-second clips across each video (every 10% from 10% to 90%) so a couple of loud action scenes cannot hide a quiet movie. Raised the quiet cutoff from -22 to -20 LUFS, raised the target loudness from -18 to -16 LUFS, and raised the auto-boost cap from +12 dB to +16 dB.

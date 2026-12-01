@@ -2182,6 +2182,7 @@ function jobNode(j) {
   else if (j.status === "failed") { info = "Problem: " + (j.reason || "it did not finish."); cls += " bad"; }
   else if (j.status === "cancelled") info = "Cancelled";
   node.append(el("span", { class: cls, text: info }));
+  if (j.status === "failed" && j.detail) node.append(failureDetails(j.detail));
   if (addedBy(j)) node.append(el("span", { class: "job-info", text: addedBy(j) }));
   if (j.warnings && j.warnings.length) for (const w of [].concat(j.warnings)) node.append(el("span", { class: "job-info", text: "⚠ " + w }));
   if (j.status === "queued" && isAdmin()) {
@@ -2278,7 +2279,7 @@ function renderQueue() {
   for (const id of [...state.queueSel]) if (!known.has(id)) state.queueSel.delete(id);
   // the server sends them in run order: converting, waiting, then problems
   syncList($("job-list"), q.jobs, (j) => j.id,
-    (j) => JSON.stringify([j.status, j.stage, j.progress, j.reason, j.warnings, j.codec, j.subs_state, j.mine, j.added_by, j.watched, state.queueSel.has(j.id)]), jobNode);
+    (j) => JSON.stringify([j.status, j.stage, j.progress, j.reason, j.detail, j.warnings, j.codec, j.subs_state, j.mine, j.added_by, j.watched, state.queueSel.has(j.id)]), jobNode);
   const waiting = queuedIds().length;
   const total = q.queued_total || waiting;
   const more = $("queue-more");
@@ -2606,6 +2607,12 @@ function historyText(j) {
   return parts.join(" · ");
 }
 
+function failureDetails(detail) {
+  return el("details", { class: "job-info job-details" },
+    el("summary", {}, "Technical details"),
+    el("pre", { text: detail }));
+}
+
 function historyNode(j) {
   const date = fmtDate(j.finished_at || j.created_at);
   const node = el("li", { class: "job", "data-id": j.id },
@@ -2614,6 +2621,7 @@ function historyNode(j) {
       el("span", { class: "job-name", text: j.name }),
       el("span", { class: "job-info", text: date })),
     el("span", { class: "job-info" + (j.status === "failed" ? " bad" : ""), text: historyText(j) }));
+  if (j.status === "failed" && j.detail) node.append(failureDetails(j.detail));
   if (addedBy(j)) node.append(el("span", { class: "job-info", text: addedBy(j) }));
   if (j.status === "done" && qualityText(j)) node.append(el("span", { class: "job-info", text: qualityText(j) }));
   if (j.status === "done" && j.audio_note) node.append(el("span", { class: "job-info", text: j.audio_note }));
@@ -2625,7 +2633,7 @@ function historyNode(j) {
 async function refreshHistory() {
   guarded(async () => renderSavings(await api("/api/savings")));
   const d = await api("/api/history");
-  syncList($("history-list"), d.jobs, (j) => j.id, (j) => JSON.stringify([j.status, j.original, j.warnings, j.mine, j.added_by]), historyNode);
+  syncList($("history-list"), d.jobs, (j) => j.id, (j) => JSON.stringify([j.status, j.reason, j.detail, j.original, j.warnings, j.mine, j.added_by]), historyNode);
   $("history-empty").hidden = d.jobs.length > 0;
   $("history-summary").textContent = d.total > d.jobs.length
     ? "Showing the newest " + d.jobs.length + " of " + d.total + " items."

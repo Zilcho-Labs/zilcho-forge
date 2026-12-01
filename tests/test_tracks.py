@@ -152,14 +152,14 @@ def _cmd(plan, options=None, duration_s=10.0):
 
 def test_no_plan_keeps_todays_mapping():
     cmd = _cmd(None)
-    assert _pairs(cmd, "-map") == ["0", "-0:d"] and "-t" not in cmd
+    assert _pairs(cmd, "-map") == ["0:V", "0:a?", "0:s?", "0:t?"] and "-t" not in cmd
 
 
 def test_plan_maps_each_kept_track():
     plan = TrackPlan([TRACKS[1]], [_t(4, "subtitle", "eng", codec="mov_text"), TRACKS[4]],
                      [], None, [])
     cmd = _cmd(plan)
-    assert _pairs(cmd, "-map") == ["0:v", "0:2", "0:4", "0:5", "0:t?"]
+    assert _pairs(cmd, "-map") == ["0:V", "0:2", "0:4", "0:5", "0:t?"]
     assert _pairs(cmd, "-c:s") == ["copy"] and _pairs(cmd, "-c:s:0") == ["srt"]
     assert "-c:s:1" not in cmd and "-t" not in cmd
 
@@ -179,7 +179,7 @@ def test_packed_files_are_extra_inputs_cut_at_the_video_length():
                for i, a in enumerate(cmd) if a == "-t")
     assert all(cmd[i + 2] == "-i" for i, a in enumerate(cmd) if a == "-t")
     assert all("10.050/TB" in b for b in (_pairs(cmd, "-bsf:s:1") + _pairs(cmd, "-bsf:s:2")))
-    assert _pairs(cmd, "-map") == ["0:v", "0:2", "0:4", "1:0", "2:0", "0:t?"]
+    assert _pairs(cmd, "-map") == ["0:V", "0:2", "0:4", "1:0", "2:0", "0:t?"]
     assert _pairs(cmd, "-metadata:s:s:1") == ["language=eng"]
     assert _pairs(cmd, "-metadata:s:s:2") == ["language=fre"]
     assert _pairs(cmd, "-disposition:s:1") == ["forced"]
@@ -198,7 +198,7 @@ def test_effect_track_arguments(channels, rate):
     track = _t(2, "audio", "eng", channels=channels)
     opts = ConvertOptions(level_audio=True, boost="medium")
     cmd = _cmd(TrackPlan([TRACKS[0], track], [], [], track, []), opts)
-    assert _pairs(cmd, "-map") == ["0:v", "0:1", "0:2", "0:2", "0:t?"]
+    assert _pairs(cmd, "-map") == ["0:V", "0:1", "0:2", "0:2", "0:t?"]
     assert _pairs(cmd, "-c:a") == ["copy"] and _pairs(cmd, "-c:a:2") == ["aac"]
     assert _pairs(cmd, "-b:a:2") == [rate]
     assert _pairs(cmd, "-filter:a:2") == [

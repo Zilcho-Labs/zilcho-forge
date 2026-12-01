@@ -233,7 +233,7 @@ def test_convert_file_reboosts_already_adjusted_file_from_original_when_still_qu
     assert "-map" in seen_cmd
     # Mapped original track 0:1 twice (original copy + fresh boosted copy), dropped old 0:2
     maps = [seen_cmd[i + 1] for i, a in enumerate(seen_cmd) if a == "-map"]
-    assert maps == ["0:v", "0:1", "0:1", "0:t?"]
+    assert maps == ["0:V", "0:1", "0:1", "0:t?"]
     assert seen_cmd[seen_cmd.index("-filter:a:1") + 1] == (
         "volume=16dB,alimiter=limit=0.95,dynaudnorm=f=250:g=15:p=0.9:m=6"
     )

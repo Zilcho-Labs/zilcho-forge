@@ -244,6 +244,8 @@ select option:disabled { color: var(--muted); }
 .job-info { font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
 .job-info.bad { color: var(--red); }
 .job-info.good { color: var(--green); }
+.job-details summary { cursor: pointer; }
+.job-details pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.35rem 0 0; }
 .job .btn { min-height: 44px; padding: 0 12px; font-size: 0.85rem; }
 
 .bar { height: 10px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); overflow: hidden; position: relative; }

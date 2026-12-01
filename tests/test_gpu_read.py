@@ -74,9 +74,13 @@ def test_a_good_chip_read_runs_once(tmp_path):
 
 
 def test_a_failed_play_through_after_a_chip_read_is_redone(tmp_path, monkeypatch):
-    real, seen = cv.playback_ok, []
-    monkeypatch.setattr(cv, "playback_ok",
-                        lambda *a, **k: (seen.append(1), len(seen) > 1 and real(*a, **k))[1])
+    real, seen = cv._playback_problem, []
+
+    def playback_problem(*args, **kwargs):
+        seen.append(1)
+        return "Decode error" if len(seen) == 1 else real(*args, **kwargs)
+
+    monkeypatch.setattr(cv, "_playback_problem", playback_problem)
     calls = []
     assert _convert(tmp_path, calls, fail=False).ok
     assert calls == [True, False]

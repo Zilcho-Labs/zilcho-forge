@@ -53,6 +53,18 @@ _HELD_WARNING = "The old video is in your waiting folder; space is freed when yo
 _SUBS_NOT_MOVED = ("The subtitle files were left where they are, because the old video did not "
                    "go to a waiting folder.")
 _SUBS_CHANGED = "A subtitle file changed while converting, so nothing was replaced."
+_PLAYBACK_FAILURE = "The new video failed the playback check. The original was left alone."
+_SOURCE_DAMAGE = ("The original file contains damaged video data. Replace it with a clean "
+                  "copy, then try again. The original was left alone.")
+_TIMESTAMP_FAILURE = ("FFmpeg reported a timestamp error while processing this file. "
+                      "The original was left alone.")
+_DAMAGED_VIDEO_PACKET = re.compile(r"invalid nal unit (?:size|length)", re.IGNORECASE)
+_TIMESTAMP_ERROR = re.compile(
+    r"non[- ]?monoton\w*(?: increasing)? (?:dts|pts)|invalid (?:dts|pts)\b|"
+    r"timestamps? (?:are )?(?:unset|out of order)|\bdts\b[^\n]*out of order|"
+    r"\bpts\s*\([^)]*\)\s*<\s*dts\b",
+    re.IGNORECASE,
+)
 _MAX_SUBTITLE_BYTES = 20 * 1024 * 1024
 # the start time of one timed line
 _SRT_CUE = re.compile(r"^\s*(\d+):(\d+):(\d+(?:[,.]\d+)?)\s*-->", re.MULTILINE)
@@ -80,8 +92,25 @@ class ConvertResult:
     skipped: bool = False         # True when audio-only check needed no file rewrite
 
 
-def _tail(text: str, lines: int = 8) -> str:
-    return "\n".join(text.strip().splitlines()[-lines:])
+def _ffmpeg_detail(stderr: str) -> str:
+    lines = stderr.strip().splitlines()
+    if len(lines) > 12:
+        lines = lines[:6] + ["…"] + lines[-6:]
+    return "\n".join(line[:500] for line in lines)
+
+
+def _source_video_damage(path: Path, should_cancel=None) -> str:
+    """Check the original video packets for structural damage without decoding the movie."""
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_packets",
+           "-show_entries", "packet=stream_index", "-of", "csv=p=0", str(path)]
+    try:
+        done = run_ffmpeg(cmd, 0, should_cancel=should_cancel, timeout=30)
+    except OSError:
+        return ""
+    if done.cancelled:
+        return ""
+    errors = [line for line in done.stderr.splitlines() if _DAMAGED_VIDEO_PACKET.search(line)]
+    return "\n".join(line[:500] for line in errors[:4])
 
 
 def verify(src: MediaInfo, out: MediaInfo, target_codec: str,
@@ -108,8 +137,8 @@ def verify(src: MediaInfo, out: MediaInfo, target_codec: str,
     return bad
 
 
-def _decode(path: Path, start: float | None, seconds: float | None, timeout: int,
-            duration_s: float = 0, on_progress=None, should_cancel=None) -> bool:
+def _decode_problem(path: Path, start: float | None, seconds: float | None, timeout: int,
+                    duration_s: float = 0, on_progress=None, should_cancel=None) -> str:
     """Decode only the first video stream; fail on any error or if no frame came out."""
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-progress", "pipe:1"]
     if start is not None:
@@ -119,33 +148,48 @@ def _decode(path: Path, start: float | None, seconds: float | None, timeout: int
     # The null output counts time in whole frames unless told otherwise. ffmpeg 5.1 then rounds
     # two neighbouring frames of a sound-offset 23.976 or 24 fps video to the same number and
     # reports a good file as broken. Microseconds keep them apart.
-    cmd += ["-i", str(path), "-map", "0:v:0", "-enc_time_base:v", "1:1000000", "-f", "null", "-"]
+    cmd += ["-i", str(path), "-map", "0:V:0", "-enc_time_base:v", "1:1000000", "-f", "null", "-"]
     try:
         done = run_ffmpeg(cmd, duration_s, on_progress, should_cancel, timeout=timeout)
-    except OSError:
-        return False
-    if done.cancelled or done.timed_out or done.returncode != 0 or done.stderr.strip():
-        return False
-    return done.frames > 0
+    except OSError as e:
+        return f"Could not start the video check: {e}"
+    if done.cancelled:
+        return "The video check was cancelled."
+    if done.timed_out:
+        return "The video check timed out."
+    detail = _ffmpeg_detail(done.stderr)
+    if detail:
+        return detail
+    if done.returncode != 0:
+        return f"FFmpeg exited with code {done.returncode} during the video check."
+    return "" if done.frames > 0 else "The video check found no picture frames."
 
 
 def playback_ok(path: Path, duration_s: float | None = None, full: bool = False,
                 on_progress=None, should_cancel=None) -> bool:
     """Decode test of the first and last ~30 s (or the whole file when full)."""
+    return not _playback_problem(path, duration_s, full, on_progress, should_cancel)
+
+
+def _playback_problem(path: Path, duration_s: float | None, full: bool,
+                      on_progress=None, should_cancel=None) -> str:
     path = Path(path)
     if duration_s is None:
         try:
             duration_s = probe(path).duration_s
-        except ProbeError:
-            return False
+        except ProbeError as e:
+            return str(e)
     if full:
-        return _decode(path, None, None, max(600, int(duration_s * 4)), duration_s,
-                       on_progress, should_cancel)
-    if not _decode(path, 0, 30, 300, should_cancel=should_cancel):
-        return False
+        return _decode_problem(path, None, None, max(600, int(duration_s * 4)), duration_s,
+                               on_progress, should_cancel)
+    problem = _decode_problem(path, 0, 30, 300, should_cancel=should_cancel)
+    if problem:
+        return f"Start of video:\n{problem}"
     if duration_s > 30:
-        return _decode(path, max(0.0, duration_s - 30), 30, 300, should_cancel=should_cancel)
-    return True
+        problem = _decode_problem(path, duration_s - 30, 30, 300, should_cancel=should_cancel)
+        if problem:
+            return f"End of video:\n{problem}"
+    return ""
 
 
 def _colour_tags(path: Path) -> dict | None:
@@ -558,8 +602,13 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
                 continue
             break
         if outcome.returncode != 0:
-            return fail("The conversion did not finish, so the original was left alone.",
-                        _tail(outcome.stderr)), None
+            reason = "The conversion did not finish, so the original was left alone."
+            if _TIMESTAMP_ERROR.search(outcome.stderr):
+                reason = _TIMESTAMP_FAILURE
+            elif encoder_id == "qsv" and "could not open encoder" in outcome.stderr.lower():
+                reason = "The Intel Quick Sync encoder could not start. The original was left alone."
+            detail = _ffmpeg_detail(outcome.stderr) or f"FFmpeg exited with code {outcome.returncode}."
+            return fail(reason, detail), None
         try:
             made = probe(temp_file)
         except ProbeError as e:
@@ -571,12 +620,13 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         if cancelled():
             return gone(), None
         on_stage("checking")
-        played = playback_ok(temp_file, made.duration_s, full=full_check,
-                             on_progress=on_progress, should_cancel=should_cancel)
+        problem = _playback_problem(temp_file, made.duration_s, full=full_check,
+                                    on_progress=on_progress, should_cancel=should_cancel)
         if cancelled():
             return gone(), None
-        if not played:
-            return fail("The new file did not play all the way through."), None
+        if problem:
+            reason = _TIMESTAMP_FAILURE if _TIMESTAMP_ERROR.search(problem) else _PLAYBACK_FAILURE
+            return fail(reason, problem), None
         return None, made
 
     failure, out_info = produce(chip)
@@ -586,6 +636,14 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         _remove(temp_file)
         failure, out_info = produce(False)
     if failure is not None:
+        if (failure.reason in (_PLAYBACK_FAILURE, _TIMESTAMP_FAILURE)
+                or _DAMAGED_VIDEO_PACKET.search(failure.detail)):
+            damage = _source_video_damage(src, should_cancel)
+            if cancelled():
+                return gone()
+            if damage:
+                return replace(failure, reason=_SOURCE_DAMAGE,
+                               detail=f"Original file:\n{damage}\n\nFFmpeg error:\n{failure.detail}")
         return failure
     good_size = out_info.size_bytes
 
