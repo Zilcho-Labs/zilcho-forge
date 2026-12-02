@@ -82,7 +82,9 @@ def test_a_failed_play_through_after_a_chip_read_is_redone(tmp_path, monkeypatch
 
     monkeypatch.setattr(cv, "_playback_problem", playback_problem)
     calls = []
-    assert _convert(tmp_path, calls, fail=False).ok
+    result = _convert(tmp_path, calls, fail=False)
+    assert result.ok
+    assert "reread the original with the processor" in result.repair_note
     assert calls == [True, False]
 
 

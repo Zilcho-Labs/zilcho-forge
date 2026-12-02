@@ -268,7 +268,7 @@ class JobQueue:
                     # a job queued by 0.1 may still ask to delete the original: from now
                     # on it runs like any other, so record that before it starts
                     self._db.update_job(job.id, status="running", progress=0.0,
-                                        stage="", quality=None, quality_note="", audio_note="",
+                                        stage="", quality=None, quality_note="", audio_note="", repair_note="",
                                         started_at=time.time(), delete_original=0)
                     return job
                 if len(page) < _CLAIM_PAGE:
@@ -555,6 +555,7 @@ class JobQueue:
         self._db.update_job(job.id, status="done", progress=1.0, reason=result.reason,
                             detail=result.detail, warnings=result.warnings,
                             audio_note=getattr(result, "audio_note", ""),
+                            repair_note=getattr(result, "repair_note", ""),
                             bytes_saved=result.bytes_saved, new_size=info.size_bytes,
                             finished_at=time.time())
 
@@ -585,6 +586,7 @@ class JobQueue:
                             detail=f"{result.detail}\n{detail}".strip(),
                             warnings=[*result.warnings, _RECORD_WARNING],
                             audio_note=getattr(result, "audio_note", ""),
+                            repair_note=getattr(result, "repair_note", ""),
                             bytes_saved=result.bytes_saved, new_size=new_size,
                             finished_at=time.time())
 

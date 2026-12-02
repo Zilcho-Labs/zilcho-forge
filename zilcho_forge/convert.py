@@ -7,6 +7,7 @@ convert_file never touches the database; the caller handles state.
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -54,6 +55,9 @@ _SUBS_NOT_MOVED = ("The subtitle files were left where they are, because the old
                    "go to a waiting folder.")
 _SUBS_CHANGED = "A subtitle file changed while converting, so nothing was replaced."
 _PLAYBACK_FAILURE = "The new video failed the playback check. The original was left alone."
+_DURATION_MISMATCH = "The new file is a different length from the original."
+_DURATION_TOLERANCE = 1.0
+_PICTURE_TOLERANCE = 0.25
 _SOURCE_DAMAGE = ("The original file contains damaged video data. Replace it with a clean "
                   "copy, then try again. The original was left alone.")
 _TIMESTAMP_FAILURE = ("FFmpeg reported a timestamp error while processing this file. "
@@ -85,6 +89,7 @@ class ConvertResult:
     linked: bool = False  # the original is hard-linked elsewhere (deleting frees nothing)
     quality: Score | None = None  # picture score of the new video, when asked for
     audio_note: str = ""          # measured loudness / auto-boost summary
+    repair_note: str = ""         # verified recovery from a conversion problem
     audio_lufs: float | None = None
     audio_true_peak: float | None = None
     audio_gain_db: float = 0.0
@@ -120,8 +125,8 @@ def verify(src: MediaInfo, out: MediaInfo, target_codec: str,
     bad = []
     if out.size_bytes <= 0 or not out.video_codec:
         bad.append("The new file is empty or has no picture.")
-    if abs(out.duration_s - src.duration_s) > 1.0:
-        bad.append("The new file is a different length from the original.")
+    if abs(out.duration_s - src.duration_s) > _DURATION_TOLERANCE:
+        bad.append(_DURATION_MISMATCH)
     if plan is None:
         if out.audio_tracks < src.audio_tracks:
             bad.append("The new file is missing one or more audio tracks.")
@@ -135,6 +140,86 @@ def verify(src: MediaInfo, out: MediaInfo, target_codec: str,
     if target_codec != "copy" and out.video_codec and out.video_codec != target_codec:
         bad.append("The new file is not in the video format that was asked for.")
     return bad
+
+
+@dataclass
+class _PacketTimeline:
+    packets: int = 0
+    start: float = math.inf
+    end: float = -math.inf
+
+
+def _packet_timelines(path: Path, streams: str, should_cancel) -> dict[int, _PacketTimeline]:
+    """Measure packet presentation times without decoding or buffering the file."""
+    cmd = ["ffprobe", "-v", "error", "-select_streams", streams, "-show_packets",
+           "-show_entries", "packet=stream_index,pts_time,duration_time", "-of", "csv=p=0", str(path)]
+    timelines: dict[int, _PacketTimeline] = {}
+    invalid = False
+
+    def collect(line):
+        nonlocal invalid
+        if not line.strip():
+            return
+        try:
+            index, pts, duration, *_ = line.strip().split(",")
+            stream = int(index)
+            timestamp = float(pts)
+            length = float(duration) if duration != "N/A" else 0.0
+        except ValueError:
+            invalid = True
+            return
+        if not math.isfinite(timestamp + length) or length < 0:
+            invalid = True
+            return
+        timeline = timelines.setdefault(stream, _PacketTimeline())
+        timeline.packets += 1
+        timeline.start = min(timeline.start, timestamp)
+        timeline.end = max(timeline.end, timestamp + length)
+
+    try:
+        result = run_ffmpeg(cmd, 0, should_cancel=should_cancel, timeout=120, on_output=collect)
+    except OSError:
+        return {}
+    if (result.returncode or result.cancelled or result.timed_out or result.stderr.strip()
+            or invalid):
+        return {}
+    return timelines
+
+
+def _recover_dropped_audio_tail(src: MediaInfo, out: MediaInfo, plan: TrackPlan | None,
+                                should_cancel) -> str:
+    """Accept only a shorter container whose entire playable picture is still present."""
+    if plan is None or not plan.audio or src.duration_s <= out.duration_s:
+        return ""
+    kept = {track.index for track in plan.audio}
+    if plan.effect is not None:
+        kept.add(plan.effect.index)
+    dropped = {track.index for track in src.tracks if track.kind == "audio" and track.index not in kept}
+    if not dropped:
+        return ""
+    original = _packet_timelines(src.path, "V", should_cancel)
+    if not original:
+        return ""
+    video_end = max(track.end for track in original.values())
+    if abs(video_end - out.duration_s) > _DURATION_TOLERANCE:
+        return ""
+    picture = _packet_timelines(out.path, "V", should_cancel)
+    if len(picture) != len(original):
+        return ""
+    for before, after in zip(sorted(original), sorted(picture)):
+        first, second = original[before], picture[after]
+        if (first.packets != second.packets or abs(first.start - second.start) > _PICTURE_TOLERANCE
+                or abs(first.end - second.end) > _PICTURE_TOLERANCE):
+            return ""
+    audio = _packet_timelines(src.path, "a", should_cancel)
+    audio_end = max((audio[index].end for index in dropped & audio.keys()), default=0.0)
+    if (abs(audio_end - src.duration_s) > _DURATION_TOLERANCE
+            or audio_end - video_end <= _DURATION_TOLERANCE):
+        return ""
+    difference = audio_end - video_end
+    return (f"An audio track excluded by your settings added {difference:.1f} seconds "
+            "after the picture. Forge kept the selected tracks and accepted the shorter file "
+            "after verifying the full picture.")
 
 
 def _decode_problem(path: Path, start: float | None, seconds: float | None, timeout: int,
@@ -343,6 +428,8 @@ def convert_file(
         if not result.skipped:
             if owned.get("audio_note"):
                 result.audio_note = owned["audio_note"]
+            if result.ok and owned.get("repair_note"):
+                result.repair_note = owned["repair_note"]
             if owned.get("audio_lufs") is not None:
                 result.audio_lufs = owned["audio_lufs"]
             if owned.get("audio_true_peak") is not None:
@@ -570,7 +657,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
     chip = hw_read and can_read_on_chip(encoder_id, codec, src_info.video_codec,
                                         src_info.bit_depth)
 
-    def produce(use_chip: bool):
+    def produce(use_chip: bool, check_full: bool):
         """Encode into temp_file and check it. Returns (failure or None, what was made)."""
         subtitle_mode = "copy"
         outcome = None
@@ -615,28 +702,54 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
             return fail("The new file could not be read back, so the original was left alone.",
                         str(e)), None
         problems = verify(src_info, made, codec, plan)
+        repair = ""
+        if _DURATION_MISMATCH in problems:
+            if len(problems) == 1:
+                on_stage("checking")
+                repair = _recover_dropped_audio_tail(src_info, made, plan, should_cancel)
+                if cancelled():
+                    return gone(), None
+            if not repair:
+                detail = (f"Original file length: {src_info.duration_s:.2f} seconds.\n"
+                          f"New file length: {made.duration_s:.2f} seconds.")
+                return fail(" ".join(problems) + " Forge could not verify that the full picture "
+                            "was preserved. The original was left alone.", detail), None
+            problems = []
         if problems:
             return fail(" ".join(problems)), None
         if cancelled():
             return gone(), None
         on_stage("checking")
-        problem = _playback_problem(temp_file, made.duration_s, full=full_check,
+        notes = [repair] if repair else []
+        if subtitle_mode == "srt" and made.subtitle_tracks:
+            notes.append("The output could not copy the original subtitle format. "
+                         "Forge converted the selected subtitles to SRT.")
+        problem = _playback_problem(temp_file, made.duration_s, full=check_full or bool(notes),
                                     on_progress=on_progress, should_cancel=should_cancel)
         if cancelled():
             return gone(), None
         if problem:
             reason = _TIMESTAMP_FAILURE if _TIMESTAMP_ERROR.search(problem) else _PLAYBACK_FAILURE
             return fail(reason, problem), None
+        if notes:
+            owned["repair_note"] = " ".join(notes)
         return None, made
 
-    failure, out_info = produce(chip)
+    failure, out_info = produce(chip, full_check)
     if failure is not None and chip and not cancelled():
         log.info("graphics reading failed for %s (%s %s); using the processor",
                  src.name, failure.reason, failure.detail[-300:])
         _remove(temp_file)
-        failure, out_info = produce(False)
+        picture_retry = (failure.reason in (_PLAYBACK_FAILURE, _TIMESTAMP_FAILURE)
+                         or _DURATION_MISMATCH in failure.reason)
+        failure, out_info = produce(False, full_check or picture_retry)
+        if failure is None and picture_retry:
+            note = ("The first attempt ran into a playback or timing problem. Forge reread the "
+                    "original with the processor and the new file passed verification.")
+            owned["repair_note"] = f"{note} {owned.get('repair_note', '')}".strip()
     if failure is not None:
         if (failure.reason in (_PLAYBACK_FAILURE, _TIMESTAMP_FAILURE)
+                or _DURATION_MISMATCH in failure.reason
                 or _DAMAGED_VIDEO_PACKET.search(failure.detail)):
             damage = _source_video_damage(src, should_cancel)
             if cancelled():
@@ -646,11 +759,15 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
                                detail=f"Original file:\n{damage}\n\nFFmpeg error:\n{failure.detail}")
         return failure
     good_size = out_info.size_bytes
+    # A known difference here already passed the explicit audio-tail recovery above.
+    verified_source = src_info
+    if abs(out_info.duration_s - src_info.duration_s) > _DURATION_TOLERANCE:
+        verified_source = replace(src_info, duration_s=out_info.duration_s)
 
     score = None
     if score_quality:
         on_stage("scoring")
-        score = score_new_video(src, temp_file, src_info, codec, threads,
+        score = score_new_video(src, temp_file, verified_source, codec, threads,
                                 on_progress, should_cancel)
         if cancelled():
             return gone()
@@ -674,7 +791,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         staged_info = probe(staged)
     except ProbeError as e:
         return fail("The copied file could not be read back, so the original was left alone.", str(e))
-    problems = verify(src_info, staged_info, codec, plan)
+    problems = verify(verified_source, staged_info, codec, plan)
     if problems or staged_info.size_bytes != good_size:
         return fail("The copy of the new file did not check out, so the original was left alone.")
     _remove(temp_file)
@@ -736,7 +853,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
     # (8) check what is now at the final path against the verified file
     try:
         final_info = probe(final)
-        bad = verify(src_info, final_info, codec, plan)
+        bad = verify(verified_source, final_info, codec, plan)
         if final_info.size_bytes != good_size:
             bad.append("The new file changed after it was checked.")
         detail = " ".join(bad)

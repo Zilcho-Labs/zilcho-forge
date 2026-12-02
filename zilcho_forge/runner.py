@@ -18,7 +18,7 @@ class EncodeOutcome:
 
 
 def run_ffmpeg(cmd, duration_s, on_progress=None, should_cancel=None,
-               timeout: float | None = None) -> EncodeOutcome:
+               timeout: float | None = None, on_output=None) -> EncodeOutcome:
     """Run ffmpeg (argument list, no shell), report progress, honour cancel."""
     proc = subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -34,6 +34,8 @@ def run_ffmpeg(cmd, duration_s, on_progress=None, should_cancel=None,
 
     def read_out():
         for line in proc.stdout:
+            if on_output is not None:
+                on_output(line)
             key, _, value = line.partition("=")
             if key not in ("frame", "out_time_us"):
                 continue

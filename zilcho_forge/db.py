@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     quality REAL,
     quality_note TEXT NOT NULL DEFAULT '',
     audio_note TEXT NOT NULL DEFAULT '',
+    repair_note TEXT NOT NULL DEFAULT '',
     subs_state TEXT NOT NULL DEFAULT '',
     subs_id TEXT NOT NULL DEFAULT '',
     subs_path TEXT NOT NULL DEFAULT '',
@@ -267,7 +268,7 @@ JobStatus = Literal["queued", "running", "done", "failed", "cancelled"]
 # Columns update_job may change (names are fixed here, never taken from user data).
 _JOB_COLUMNS = {"status", "progress", "reason", "detail", "warnings", "bytes_saved",
                 "new_size", "original_size", "started_at", "finished_at", "delete_original",
-                "archived", "stage", "quality", "quality_note", "audio_note", "subs_state",
+                "archived", "stage", "quality", "quality_note", "audio_note", "repair_note", "subs_state",
                 "subs_id", "subs_path", "subs_note", "subs_since", "subs_tries"}
 
 
@@ -297,6 +298,7 @@ class JobRow:
     quality: float | None = None  # picture score of the new video (VMAF), when measured
     quality_note: str = ""   # its rating, or why there is no score
     audio_note: str = ""     # measured audio loudness / auto-boost summary
+    repair_note: str = ""    # explanation for a verified recovery
     subs_state: str = ""     # "", "waiting", "done" or "failed" (Zilcho Subs)
     subs_id: str = ""
     subs_path: str = ""      # the finished video subtitles were asked for ("now")
@@ -414,6 +416,7 @@ class Database:
                 self._conn.execute(
                     "ALTER TABLE jobs ADD COLUMN quality_note TEXT NOT NULL DEFAULT ''")
             for name, kind in (("audio_note", "TEXT NOT NULL DEFAULT ''"),
+                               ("repair_note", "TEXT NOT NULL DEFAULT ''"),
                                ("subs_state", "TEXT NOT NULL DEFAULT ''"),
                                ("subs_id", "TEXT NOT NULL DEFAULT ''"),
                                ("subs_path", "TEXT NOT NULL DEFAULT ''"),

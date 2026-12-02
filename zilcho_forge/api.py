@@ -753,6 +753,7 @@ def build_router(state) -> APIRouter:
             "priority": j.priority, "status": j.status, "progress": j.progress,
             "stage": j.stage, "quality": j.quality, "quality_note": j.quality_note,
             "audio_note": j.audio_note,
+            "repair_note": j.repair_note,
             "subs": j.options.subs, "subs_state": j.subs_state,
             "reason": j.reason, "warnings": j.warnings, "bytes_saved": j.bytes_saved,
             "detail": j.detail if j.status == "failed" and (user.is_admin or j.user_id == user.id) else "",
@@ -1019,24 +1020,23 @@ def build_router(state) -> APIRouter:
     @router.get("/review")
     def get_review() -> dict:
         data = state.review.list_items()
-        scores = {}
-        for shown in data["items"]:
-            item = state.db.review_item(shown["id"])
+        items = []
+        for i in data["items"]:
+            item = state.db.review_item(i["id"])
             job = state.db.job(item.job_id) if item and item.job_id is not None else None
-            if job is not None:
-                scores[item.id] = (job.quality, job.quality_note, job.audio_note)
-        items = [{
-            "quality": scores.get(i["id"], (None, "", ""))[0],
-            "quality_note": scores.get(i["id"], (None, "", ""))[1],
-            "audio_note": scores.get(i["id"], (None, "", ""))[2],
-            "id": i["id"], "name": i["name"], "source_path": i["source_path"],
-            "size_original": i["original_size"], "size_new": i["new_size"],
-            "saved": 0 if i["linked"] else i["original_size"] - i["new_size"],
-            "created_at": i["created_at"],
-            "status": i["status"], "note": i["note"],
-            "held_present": i["held_present"], "new_present": i["new_present"],
-            "linked": i["linked"],
-        } for i in data["items"]]
+            items.append({
+                "quality": job.quality if job else None,
+                "quality_note": job.quality_note if job else "",
+                "audio_note": job.audio_note if job else "",
+                "repair_note": job.repair_note if job else "",
+                "id": i["id"], "name": i["name"], "source_path": i["source_path"],
+                "size_original": i["original_size"], "size_new": i["new_size"],
+                "saved": 0 if i["linked"] else i["original_size"] - i["new_size"],
+                "created_at": i["created_at"],
+                "status": i["status"], "note": i["note"],
+                "held_present": i["held_present"], "new_present": i["new_present"],
+                "linked": i["linked"],
+            })
         return {"configured": settings.review_dir is not None,
                 "ready": bool(settings.review_ready) and data["ready"],
                 "warning": settings.review_warning or data["warning"],

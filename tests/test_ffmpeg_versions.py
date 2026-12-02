@@ -40,6 +40,41 @@ def _convert(tmp_path, src, options=None, **kw):
                         options=options or ConvertOptions(speed="veryfast"), **kw)
 
 
+@pytest.mark.parametrize("truncate", [False, True])
+def test_dropped_long_audio_does_not_hide_a_shortened_picture(tmp_path, truncate):
+    src = tmp_path / "long-audio.mkv"
+    subprocess.run(
+        ["ffmpeg", "-v", "error",
+         "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24000/1001:duration=5",
+         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=5",
+         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=8",
+         "-map", "0:v", "-map", "1:a", "-map", "2:a",
+         "-c:v", "libx264", "-c:a", "ac3", "-metadata:s:a:0", "language=eng",
+         "-metadata:s:a:1", "language=tur", str(src)], check=True, capture_output=True)
+    original = src.read_bytes()
+    assert probe(src).duration_s == pytest.approx(8, abs=0.06)
+
+    def encode(cmd, *args):
+        if truncate:
+            cmd = [*cmd[:-1], "-vf", "trim=duration=3", cmd[-1]]
+        return run_ffmpeg(cmd, *args)
+
+    result = _convert(tmp_path, src, ConvertOptions(speed="veryfast", audio_langs=("eng",)),
+                      run_encode=encode)
+    if truncate:
+        assert not result.ok
+        assert "could not verify that the full picture was preserved" in result.reason
+        assert "Original file length:" in result.detail
+        assert src.read_bytes() == original
+    else:
+        assert result.ok, (result.reason, result.detail)
+        assert "3.0 seconds after the picture" in result.repair_note
+        assert probe(result.new_path).duration_s == pytest.approx(5, abs=0.06)
+        assert probe(result.new_path).audio_tracks == 1
+        assert src.with_name(src.name + ".original").read_bytes() == original
+
+
+
 def test_mkv_cover_art_is_not_sent_to_the_video_encoder(tmp_path):
     clip = _clip(tmp_path / "clip.mp4", "24")
     cover = tmp_path / "cover.jpg"

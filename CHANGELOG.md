@@ -4,6 +4,12 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.1.3 (December 1, 2026)
+
+- A conversion can now finish when an excluded audio track ran past the end of the movie, after Forge verifies that the complete picture and requested tracks are present. A purple note in History and Waiting to Delete explains what happened.
+- The same note identifies successful recoveries that required retrying with the processor after a playback or timing problem, or converting incompatible subtitles to SRT.
+- Unresolved length differences report both durations and keep the original in place.
+
 ## 1.1.2 (November 30, 2026)
 
 - Fixed conversions that failed when embedded cover images were sent to the movie encoder. Forge keeps the cover images in the original file and omits them from the new video.

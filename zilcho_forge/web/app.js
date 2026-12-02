@@ -2615,9 +2615,11 @@ function failureDetails(detail) {
 
 function historyNode(j) {
   const date = fmtDate(j.finished_at || j.created_at);
+  const repaired = j.status === "done" && j.repair_note;
+  const colour = j.status === "failed" ? "glow-red" : repaired ? "glow-purple" : j.status === "done" ? "glow-green" : "grey";
   const node = el("li", { class: "job", "data-id": j.id },
     el("div", { class: "job-top" },
-      el("span", { class: "dot " + (j.status === "failed" ? "glow-red" : j.status === "done" ? "glow-green" : "grey"), "aria-hidden": "true" }),
+      el("span", { class: "dot " + colour, "aria-hidden": "true" }),
       el("span", { class: "job-name", text: j.name }),
       el("span", { class: "job-info", text: date })),
     el("span", { class: "job-info" + (j.status === "failed" ? " bad" : ""), text: historyText(j) }));
@@ -2625,6 +2627,7 @@ function historyNode(j) {
   if (addedBy(j)) node.append(el("span", { class: "job-info", text: addedBy(j) }));
   if (j.status === "done" && qualityText(j)) node.append(el("span", { class: "job-info", text: qualityText(j) }));
   if (j.status === "done" && j.audio_note) node.append(el("span", { class: "job-info", text: j.audio_note }));
+  if (repaired) node.append(repairNote(j.repair_note));
   // the line above already says where the original is, which may since have changed
   for (const w of [].concat(j.warnings || []).filter((w) => !/in your waiting folder;/.test(w))) node.append(el("span", { class: "job-info", text: "⚠ " + w }));
   return node;
@@ -2633,7 +2636,7 @@ function historyNode(j) {
 async function refreshHistory() {
   guarded(async () => renderSavings(await api("/api/savings")));
   const d = await api("/api/history");
-  syncList($("history-list"), d.jobs, (j) => j.id, (j) => JSON.stringify([j.status, j.reason, j.detail, j.original, j.warnings, j.mine, j.added_by]), historyNode);
+  syncList($("history-list"), d.jobs, (j) => j.id, (j) => JSON.stringify([j.status, j.reason, j.detail, j.repair_note, j.original, j.warnings, j.mine, j.added_by]), historyNode);
   $("history-empty").hidden = d.jobs.length > 0;
   $("history-summary").textContent = d.total > d.jobs.length
     ? "Showing the newest " + d.jobs.length + " of " + d.total + " items."
@@ -2892,6 +2895,12 @@ function reviewChip(i, ready) {
   return { label: "Waiting", cls: "chip ok", mark: "●" };
 }
 
+function repairNote(note) {
+  return el("span", { class: "repair-note" },
+    el("strong", { class: "chip repaired", text: "Completed with a fix" }),
+    el("span", { text: note }));
+}
+
 function reviewRow(i) {
   const ready = !!(state.review && state.review.ready);
   const can = reviewDeletable(i);
@@ -2918,6 +2927,7 @@ function reviewRow(i) {
   const score = qualityText(i);
   if (score) main.append(el("span", { class: "rv-line" + (i.quality_note === "Take a look" ? " look" : ""), text: score }));
   if (i.audio_note) main.append(el("span", { class: "rv-line", text: i.audio_note }));
+  if (i.repair_note) main.append(repairNote(i.repair_note));
   const msg = state.reviewNotes.get(i.id) || i.note;
   if (msg) main.append(el("span", { class: "rv-msg", role: "note", text: msg }));
   const actions = el("div", { class: "rv-actions" }, reviewRemovable(i)

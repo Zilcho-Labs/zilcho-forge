@@ -216,6 +216,7 @@ def test_srt_retry_happens_exactly_once(dirs):
 
     res = _convert(src, temp, delete=False, run_encode=picky)
     assert res.ok, (res.reason, res.detail)
+    assert "converted the selected subtitles to SRT" in res.repair_note
     assert len(cmds) == 2
     assert cmds[0][cmds[0].index("-c:s") + 1] == "copy"
     assert cmds[1][cmds[1].index("-c:s") + 1] == "srt"

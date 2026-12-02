@@ -244,6 +244,9 @@ select option:disabled { color: var(--muted); }
 .job-info { font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
 .job-info.bad { color: var(--red); }
 .job-info.good { color: var(--green); }
+.dot.glow-purple { background: #c99aff; border-color: transparent; box-shadow: 0 0 10px #a66cde; }
+.repair-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; color: #e6ceff; font-size: 0.82rem; overflow-wrap: anywhere; }
+.chip.repaired { color: #e6ceff; background: #302043; border-color: #8159a7; }
 .job-details summary { cursor: pointer; }
 .job-details pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0.35rem 0 0; }
 .job .btn { min-height: 44px; padding: 0 12px; font-size: 0.85rem; }

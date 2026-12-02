@@ -221,8 +221,33 @@ def test_get_review_lists_items(api):
                   "size_original": row.original_size, "size_new": row.new_size,
                   "saved": row.original_size - row.new_size, "created_at": row.created_at,
                   "status": "waiting", "note": "", "held_present": True, "new_present": True,
-                  "linked": False, "quality": None, "quality_note": "", "audio_note": ""}
+                  "linked": False, "quality": None, "quality_note": "", "audio_note": "",
+                  "repair_note": ""}
     assert r["count"] == 1 and r["bytes_waiting"] == row.original_size
+
+
+def test_successful_repair_note_is_saved_in_history_and_waiting_to_delete(api, monkeypatch):
+    queue = api.app.state.queue
+    real = queue._convert
+    note = "The original had an extra audio tail. Forge verified the full picture."
+
+    def convert(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if result.ok:
+            result.repair_note = note
+        return result
+
+    monkeypatch.setattr(queue, "_convert", convert)
+    source = api.lib / "a.mp4"
+    shutil.copy(api.h264, source)
+    api.db.upsert_file(probe(source))
+    (job_id,) = queue.enqueue([source], JobOptions("hevc", "cpu"))
+    assert queue.run_once()
+    job = api.db.job(job_id)
+    assert job.status == "done", (job.reason, job.detail)
+    assert job.repair_note == note
+    assert api.client.get("/api/history").json()["jobs"][0]["repair_note"] == note
+    assert api.client.get("/api/review").json()["items"][0]["repair_note"] == note
 
 
 def test_delete_route(api):
