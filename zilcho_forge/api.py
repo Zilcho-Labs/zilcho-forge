@@ -24,7 +24,7 @@ from .sysinfo import recommend
 from .jobqueue import JobOptions
 from .langs import norm_lang
 from .options import SPEEDS, ConvertOptions
-from .review import review_status
+from .review import RedoError, review_status
 from .samples import SampleError
 from .savings import QUALITY_FACTORS, savings_for_folder
 from .status import folder_status
@@ -191,6 +191,17 @@ class ReviewDismissManyRequest(BaseModel):
 
 class ReviewRestoreManyRequest(BaseModel):
     ids: list[int]
+
+
+class ReviewLockRequest(BaseModel):
+    locked: StrictBool
+
+
+class ReviewRedoRequest(BaseModel):
+    quality: str
+    speed: str
+    codec: str
+    encoder: str
 
 
 class ResetMarkerRequest(BaseModel):
@@ -754,6 +765,7 @@ def build_router(state) -> APIRouter:
             "stage": j.stage, "quality": j.quality, "quality_note": j.quality_note,
             "audio_note": j.audio_note,
             "repair_note": j.repair_note,
+            "redo": j.redo_item_id is not None,
             "subs": j.options.subs, "subs_state": j.subs_state,
             "reason": j.reason, "warnings": j.warnings, "bytes_saved": j.bytes_saved,
             "detail": j.detail if j.status == "failed" and (user.is_admin or j.user_id == user.id) else "",
@@ -1036,6 +1048,13 @@ def build_router(state) -> APIRouter:
                 "status": i["status"], "note": i["note"],
                 "held_present": i["held_present"], "new_present": i["new_present"],
                 "linked": i["linked"],
+                "locked": i["locked"], "redo_status": i["redo_status"],
+                "redo_settings": {
+                    "codec": job.codec if job and job.codec in _TARGETS else "hevc",
+                    "encoder": job.encoder_id if job and job.codec in _TARGETS else "cpu",
+                    "quality": job.options.quality if job else "balanced",
+                    "speed": job.options.speed if job else "medium",
+                },
             })
         return {"configured": settings.review_dir is not None,
                 "ready": bool(settings.review_ready) and data["ready"],
@@ -1225,6 +1244,41 @@ def build_router(state) -> APIRouter:
         if not res.ok:
             raise review_error(res)
         return {"id": item_id, "ok": True, "reason": res.reason}
+
+    @router.post("/review/{item_id}/lock")
+    def review_lock(item_id: int, req: ReviewLockRequest) -> dict:
+        res = state.review.set_locked(item_id, req.locked)
+        if not res.ok:
+            raise review_error(res)
+        return {"id": item_id, "locked": req.locked}
+
+    @router.post("/review/{item_id}/redo")
+    def review_redo(item_id: int, req: ReviewRedoRequest, request: Request) -> dict:
+        codec = _codec(req.codec, _TARGETS)
+        encoder_id = req.encoder.strip().lower()
+        check_encoder(encoder_id, codec)
+        video = check_speed(_options(speed=req.speed, quality=req.quality), encoder_id, codec)
+
+        def enqueue(item):
+            previous = state.db.job(item.job_id) if item.job_id is not None else None
+            stored = previous.options if previous else ConvertOptions()
+            if previous and stored.subs == "first":
+                keep = stored.sub_langs
+                if keep is not None:
+                    keep = tuple(dict.fromkeys((*keep, *state.subs.languages())))
+                stored = replace(stored, pack_subtitles=True, sub_langs=keep)
+            options = replace(stored, quality=video.quality, speed=video.speed,
+                              rename=False, unmonitor=False, move_subtitles=False, subs="off")
+            user = request.state.user
+            return state.queue.enqueue_redo(
+                item, JobOptions(codec, encoder_id, _device_for(encoder_id), options),
+                user.id, user.name)
+
+        try:
+            job_id = state.review.queue_redo(item_id, enqueue)
+        except (RedoError, OSError) as e:
+            raise HTTPException(409, str(e)) from None
+        return {"job_id": job_id}
 
     @router.post("/review/{item_id}/delete")
     def review_delete(item_id: int, req: ReviewDeleteRequest | None = None) -> dict:

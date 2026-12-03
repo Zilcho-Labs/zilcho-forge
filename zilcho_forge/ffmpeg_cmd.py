@@ -163,6 +163,7 @@ def build_command(
     tags: dict[str, str] | None = None,
     start: float | None = None,
     seconds: float | None = None,
+    metadata_source: Path | None = None,
 ) -> list[str]:
     """With no `plan` keep video, audio, subtitles and attachments. Embedded cover images
     are excluded from video conversion. `subtitle_codecs` names
@@ -202,10 +203,12 @@ def build_command(
         # file states the wrong length.
         cmd += ["-f", "srt" if car.path.suffix.lower() == ".srt" else "ass",
                 "-t", f"{duration_s + SUBTITLE_TAIL_S:.3f}", "-i", str(car.path)]
+    if metadata_source is not None:
+        cmd += ["-i", str(metadata_source)]
     cmd += _map_args(plan) if plan else ["-map", "0:V", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?"]
     if start is not None:  # fonts and the like would be counted in every sample
         cmd += ["-map", "-0:t?"]
-    cmd += ["-map_metadata", "0"]
+    cmd += ["-map_metadata", str(len(packed) + 1) if metadata_source is not None else "0"]
     for key, value in (tags or {}).items():
         cmd += ["-metadata", f"{key}={value}"]
     if tags:

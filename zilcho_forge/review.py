@@ -4,6 +4,7 @@ Everything is driven by item ids from the database. The service only ever remove
 recorded held file (after proving it sits inside the waiting folder) and only ever writes
 inside a library folder when putting an original back.
 """
+import json
 import logging
 import os
 import threading
@@ -13,12 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Settings
-from .db import Database, ReviewRow
+from .db import Database, JobRow, ReviewRow
 from .probe import ProbeError, probe
 from . import rename, safemove
 from .safemove import (NEW_MARK, TEMP_MARK, copy_verified, inside, prune_empty_dirs,
                        publish_exclusive, remove_quiet, strictly_inside)
-from .tracks import SIDECAR_EXTENSIONS
+from .tracks import SIDECAR_EXTENSIONS, find_sidecars, sidecar_from_name
 
 log = logging.getLogger(__name__)
 
@@ -234,6 +235,15 @@ class ReviewResult:
     code: str = ""  # "", "not_found", "status", "blocked"
 
 
+class RedoError(Exception):
+    pass
+
+
+def _identity(path: Path) -> tuple[int, int, int, int]:
+    st = path.lstat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
 _LOCKS: dict[int, threading.Lock] = {}
 _GUARD = threading.Lock()
 
@@ -423,6 +433,86 @@ class ReviewService:
                 return None, None, "The new video is not where it was left."
             return held, final, ""
 
+    def set_locked(self, item_id: int, locked: bool) -> ReviewResult:
+        with _item_lock(item_id):
+            item, err = self._get_waiting(item_id)
+            if err is not None:
+                return err
+            self._db.update_review_item(item.id, locked=int(locked))
+            return ReviewResult(True)
+
+    def _redo_item(self, item_id: int) -> ReviewRow:
+        item, err = self._get_waiting(item_id)
+        if err is not None:
+            raise RedoError(err.reason)
+        final = Path(item.final_path)
+        if not (self._in_library(final.parent) and self._new_is_good(item)):
+            raise RedoError(NEW_NOT_THERE)
+        return item
+
+    def queue_redo(self, item_id: int, enqueue) -> int:
+        with _item_lock(item_id):
+            item = self._redo_item(item_id)
+            if item_id in self._db.active_review_redos():
+                raise RedoError("A redo is already queued for this video.")
+            return enqueue(item)
+
+    def redo_inputs(self, job: JobRow):
+        with _item_lock(job.redo_item_id):
+            item = self._redo_item(job.redo_item_id)
+            final = Path(item.final_path)
+            if not _same(final, job.path):
+                raise RedoError("The new video moved after the redo was queued.")
+            source = Path(item.source_path)
+            subtitles = {}
+            if job.options.pack_subtitles:
+                for path in dict.fromkeys((source, final)):
+                    if self._in_library(path.parent) and (path == final or not path.exists()):
+                        subtitles.update((car.path, car) for car in find_sidecars(path))
+                for car in item.sidecars:
+                    if self._sidecar_state(car) != "ok":
+                        raise RedoError("A subtitle held with the original is missing or changed.")
+                    path = Path(car["held"])
+                    subtitles[path] = sidecar_from_name(source, Path(car["source"]), path)
+            return Path(item.held_path), final, _identity(final), list(subtitles.values())
+
+    def publish_redo(self, job: JobRow, staged: Path, final: Path, before: tuple,
+                     result) -> None:
+        with _item_lock(job.redo_item_id):
+            item, err = self._get_waiting(job.redo_item_id)
+            if err is not None:
+                raise RedoError(err.reason)
+            if (not _same(final, item.final_path) or not self._in_library(final.parent)
+                    or final.is_symlink() or _identity(final) != before):
+                raise RedoError("The current video changed during the redo. Forge left it in place.")
+            identity = _identity(staged)
+            self._db.update_job(job.id, redo_publish=json.dumps(identity), new_size=identity[2],
+                                reason="Re-encoded from the held original.",
+                                warnings=result.warnings, audio_note=result.audio_note,
+                                repair_note=result.repair_note,
+                                quality=result.quality.value if result.quality else None,
+                                quality_note=result.quality.note if result.quality else "")
+            os.replace(staged, final)  # either the current video or the checked redo is available
+            self._db.finish_review_redo(job.id, item.id, identity[2])
+
+    def recover_redo(self, job: JobRow) -> bool:
+        """Finish recording a verified output if Forge stopped just after publishing it."""
+        if not job.redo_publish:
+            return False
+        with _item_lock(job.redo_item_id):
+            item = self._db.review_item(job.redo_item_id)
+            final = Path(job.path)
+            if (item is None or item.status != "waiting" or not _same(final, item.final_path)
+                    or not self._in_library(final.parent) or final.is_symlink()):
+                return False
+            try:
+                matches = _identity(final) == tuple(json.loads(job.redo_publish))
+            except (OSError, ValueError, TypeError):
+                return False
+            if matches:
+                self._db.finish_review_redo(job.id, item.id, job.new_size)
+            return matches
+
     @staticmethod
     def _held_present(item: ReviewRow) -> bool:
         held = item.held_path
@@ -442,6 +532,7 @@ class ReviewService:
         mounted = (available and review is not None and review.is_dir()
                    and (review / MARKER_NAME).is_file())
         items = []
+        redos = self._db.active_review_redos()
         current_id = self._db.get_meta(MARKER_META) or ""
         for row in self._db.review_items():
             if row.status not in ("waiting", "missing"):
@@ -469,6 +560,7 @@ class ReviewService:
                 "created_at": item.created_at, "status": item.status, "note": item.note,
                 "held_present": present and item.status == "waiting",
                 "new_present": os.path.isfile(item.final_path), "linked": item.linked,
+                "locked": item.locked, "redo_status": redos.get(item.id, ""),
             })
         return {"items": items, "count": self._db.count_review("waiting"),
                 "bytes_waiting": self._db.sum_review_bytes("waiting"),
@@ -482,6 +574,10 @@ class ReviewService:
             item, err = self._get_waiting(item_id)
             if err is not None:
                 return err
+            if item.locked:
+                return ReviewResult(False, "Unlock this original before deleting it.", "blocked")
+            if item.id in self._db.active_review_redos():
+                return ReviewResult(False, "A redo is using this original.", "blocked")
             if not force and not self._new_is_good(item):
                 return ReviewResult(False, NEW_NOT_THERE, "blocked")
             held = Path(item.held_path)
@@ -637,6 +733,8 @@ class ReviewService:
             item, err = self._get_waiting(item_id)
             if err is not None:
                 return err
+            if item.id in self._db.active_review_redos():
+                return ReviewResult(False, "A redo is using this original.", "blocked")
             held, source, final = Path(item.held_path), Path(item.source_path), Path(item.final_path)
             if not (self._in_library(source.parent) and self._in_library(final.parent)
                     and source.parent.is_dir()):

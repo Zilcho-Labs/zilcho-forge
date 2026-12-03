@@ -1235,6 +1235,7 @@ function momentText(seconds) {
 
 async function openCompare(item) {
   compare.item = item.id;
+  $("compare-redo").disabled = !!item.redo_status;
   $("compare-name").textContent = item.name;
   compare.viewer.reset();
   $("compare-note").textContent = "Preparing...";
@@ -1257,6 +1258,12 @@ function closedCompare() {
 function wireCompare() {
   compare.viewer.wire();
   $("compare-close").addEventListener("click", () => $("compare-dialog").close());
+  $("compare-redo").addEventListener("click", () => {
+    const item = state.review?.items.find((i) => i.id === compare.item);
+    if (!item || !canRedo(item)) return;
+    $("compare-dialog").close();
+    openReviewRedo(item);
+  });
   $("compare-dialog").addEventListener("close", closedCompare);
 }
 
@@ -2182,6 +2189,7 @@ function jobNode(j) {
   else if (j.status === "failed") { info = "Problem: " + (j.reason || "it did not finish."); cls += " bad"; }
   else if (j.status === "cancelled") info = "Cancelled";
   node.append(el("span", { class: cls, text: info }));
+  if (j.redo) node.append(el("span", { class: "job-info", text: "Redo from held original" }));
   if (j.status === "failed" && j.detail) node.append(failureDetails(j.detail));
   if (addedBy(j)) node.append(el("span", { class: "job-info", text: addedBy(j) }));
   if (j.warnings && j.warnings.length) for (const w of [].concat(j.warnings)) node.append(el("span", { class: "job-info", text: "⚠ " + w }));
@@ -2839,15 +2847,19 @@ function refreshReviewSoon(ms) {
   }, ms);
 }
 
-function reviewDeletable(i) {
+function reviewAvailable(i) {
   return !!(state.review && state.review.ready && i.status === "waiting" && i.held_present);
 }
+
+function reviewRestorable(i) { return reviewAvailable(i) && !i.redo_status; }
+function reviewDeletable(i) { return reviewRestorable(i) && !i.locked; }
+function canRedo(i) { return reviewRestorable(i) && i.new_present; }
 
 // A Missing row can only be taken off the list; no file is touched.
 function reviewRemovable(i) { return i.status === "missing"; }
 
 // What a ticked row would be used for. A tick is dropped when this changes.
-function reviewKind(i) { return reviewDeletable(i) ? "delete" : reviewRemovable(i) ? "remove" : ""; }
+function reviewKind(i) { return reviewRestorable(i) ? "waiting" : reviewRemovable(i) ? "remove" : ""; }
 
 async function refreshReview() {
   const token = ++state.reviewToken;
@@ -2915,6 +2927,8 @@ function reviewRow(i) {
   });
   const chip = reviewChip(i, ready);
   const chips = [el("span", { class: chip.cls }, el("span", { "aria-hidden": "true" }, chip.mark), chip.label)];
+  if (i.locked) chips.push(el("span", { class: "chip" }, "Locked"));
+  if (i.redo_status) chips.push(el("span", { class: "chip warn" }, i.redo_status === "queued" ? "Redo queued" : "Redo in progress"));
   if (i.status === "missing") chips.push(tip(TIPS.missing, "Why a video can be missing"));
   if (ready && i.status === "waiting" && !i.new_present) chips.push(el("span", { class: "chip warn" }, "⚠ New video not found"));
   if (i.linked) chips.push(el("span", { class: "chip warn" }, "⚠ Linked copy"), tip(TIPS.hardlink, "About linked files"));
@@ -2934,8 +2948,10 @@ function reviewRow(i) {
     ? el("button", { type: "button", class: "btn", "data-admin": "", "data-action": "remove", "data-can": "1", "aria-label": "Remove from list: " + i.name, onclick: () => onReviewRemove([i]) }, "Remove From List")
     : [
       el("button", { type: "button", class: "btn btn-danger", "data-admin": "", "data-action": "delete", "data-can": can ? "1" : "0", disabled: !can, "aria-label": "Delete original: " + i.name, onclick: () => onReviewDelete([i]) }, "Delete Original"),
-      el("button", { type: "button", class: "btn", "data-action": "compare", "data-can": can && i.new_present ? "1" : "0", disabled: !(can && i.new_present), "aria-label": "Compare: " + i.name, onclick: () => openCompare(i) }, "Compare"),
-      el("button", { type: "button", class: "btn", "data-admin": "", "data-action": "restore", "data-can": can ? "1" : "0", disabled: !can, "aria-label": "Restore original: " + i.name, onclick: () => onReviewRestore(i) }, "Restore Original"),
+      el("button", { type: "button", class: "btn", "data-action": "compare", "data-can": reviewAvailable(i) && i.new_present ? "1" : "0", "aria-label": "Compare: " + i.name, onclick: () => openCompare(i) }, "Compare"),
+      el("button", { type: "button", class: "btn", "data-admin": "", "data-action": "redo", "data-can": canRedo(i) ? "1" : "0", "aria-label": "Redo from original: " + i.name, onclick: () => openReviewRedo(i) }, "Redo"),
+      el("button", { type: "button", class: "btn", "data-admin": "", "data-action": "restore", "data-can": reviewRestorable(i) ? "1" : "0", "aria-label": "Restore original: " + i.name, onclick: () => onReviewRestore(i) }, "Restore Original"),
+      el("button", { type: "button", class: "btn review-lock", "data-admin": "", "data-action": "lock", "data-can": reviewAvailable(i) ? "1" : "0", "aria-label": "Protect original from deletion: " + i.name, "aria-pressed": String(!!i.locked), title: i.locked ? "Unlock original" : "Lock original", onclick: () => onReviewLock(i) }, el("span", { "aria-hidden": "true" }, i.locked ? "🔒" : "🔓")),
     ]);
   row.append(el("label", { class: "pick", "data-admin": "" }, input), main, actions);
   return row;
@@ -2982,12 +2998,17 @@ function updateReviewBar() {
   $("review-clear-sel").hidden = state.reviewSel.size === 0;
   $("review-select-all").hidden = !d || !d.items.some(reviewKind);
   const n = selectedReview(reviewDeletable).length;
+  const restores = selectedReview(reviewRestorable).length;
   const rs = $("review-restore-sel");
-  rs.disabled = n === 0 || state.reviewBusy;
-  rs.textContent = n ? "Restore Selected (" + n + ")" : "Restore Selected";
+  rs.disabled = restores === 0 || state.reviewBusy;
+  rs.textContent = restores ? "Restore Selected (" + restores + ")" : "Restore Selected";
   const b = $("review-delete-sel");
   b.disabled = n === 0 || state.reviewBusy;
   b.textContent = n ? "Delete Selected (" + n + ")" : "Delete Selected";
+  const all = d ? d.items.filter(reviewDeletable).length : 0;
+  const bulk = $("review-delete-all");
+  bulk.disabled = !all || state.reviewBusy;
+  bulk.textContent = "Delete All Unlocked" + (all ? " (" + all + ")" : "");
   const m = selectedReview(reviewRemovable).length;
   const r = $("review-remove-sel");
   r.hidden = !d || !d.items.some(reviewRemovable);
@@ -2997,6 +3018,74 @@ function updateReviewBar() {
 
 function selectedReview(test) {
   return (state.review ? state.review.items : []).filter((i) => state.reviewSel.has(i.id) && test(i));
+}
+
+function onReviewLock(item) {
+  return reviewAction(() => post("/api/review/" + item.id + "/lock", { locked: !item.locked }));
+}
+
+function setRedoChoices(id, choices, selected) {
+  const input = $(id);
+  input.replaceChildren(...choices.map(([value, label]) => el("option", { value, text: label })));
+  input.value = choices.some(([value]) => value === selected) ? selected : choices[0][0];
+}
+
+function updateRedoSpeed(wanted) {
+  const speeds = offeredSpeeds(state.hardware, $("review-redo-encoder").value);
+  setRedoChoices("review-redo-speed", (speeds.length ? speeds : ["medium"])
+    .map((speed) => [speed, SPEED_LABEL[speed]]), nearestSpeed(wanted, speeds));
+  $("review-redo-speed-field").hidden = speeds.length < 2;
+}
+
+function updateRedoEncoders(encoder, speed) {
+  const codec = $("review-redo-codec").value;
+  const hw = state.hardware;
+  const choices = hw?.ready ? hw.encoders.filter((e) => e.available && e.codecs.includes(codec))
+    .map((e) => [e.id, e.label]) : [["cpu", "Processor"]];
+  $("review-redo-submit").disabled = choices.length === 0;
+  setRedoChoices("review-redo-encoder", choices.length ? choices : [["", "No encoder available"]], encoder);
+  updateRedoSpeed(speed);
+}
+
+function updateRedoQuality() {
+  const slider = $("review-redo-quality");
+  const label = QUALITY_LABEL[QUALITIES[Number(slider.value)]];
+  slider.setAttribute("aria-valuetext", label);
+  $("review-redo-value").textContent = label;
+}
+
+function openReviewRedo(item) {
+  const saved = item.redo_settings;
+  $("review-redo-form").dataset.id = item.id;
+  $("review-redo-name").textContent = item.name;
+  $("review-redo-error").hidden = true;
+  setRedoChoices("review-redo-codec", ["hevc", "h264", "av1"].map((c) => [c, CODEC_LABEL[c]]), saved.codec);
+  updateRedoEncoders(saved.encoder, saved.speed);
+  $("review-redo-quality").value = String(QUALITIES.indexOf(saved.quality));
+  updateRedoQuality();
+  $("review-redo-dialog").showModal();
+}
+
+async function submitReviewRedo(event) {
+  event.preventDefault();
+  const button = $("review-redo-submit");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    await post("/api/review/" + event.currentTarget.dataset.id + "/redo", {
+      codec: $("review-redo-codec").value, encoder: $("review-redo-encoder").value,
+      speed: $("review-redo-speed").value, quality: QUALITIES[Number($("review-redo-quality").value)],
+    });
+    $("review-redo-dialog").close();
+    toast("Redo added to the queue.", "ok");
+    await refreshReview();
+    refreshQueue().catch(() => {});
+  } catch (e) {
+    $("review-redo-error").textContent = e.message;
+    $("review-redo-error").hidden = false;
+  } finally {
+    button.disabled = !$("review-redo-encoder").value;
+  }
 }
 
 const REMOVE_TEXT = "This only takes the line off this list. No files are deleted, moved or changed. If the old video turns up again later, Forge will no longer manage it, so you would have to copy or delete it by hand.";
@@ -3143,6 +3232,34 @@ async function onReviewDelete(items) {
   });
 }
 
+async function onReviewDeleteAll() {
+  const items = state.review?.items.filter(reviewDeletable) || [];
+  if (!items.length || state.reviewBusy) return;
+  const count = items.length;
+  const confirmed = await askReview({
+    title: "Delete " + count + " unlocked " + plural(count, "original?", "originals?"),
+    text: "Forge permanently deletes unlocked originals whose converted copies pass a safety check. Locked originals and originals in use for a redo stay in Waiting to Delete.",
+    goLabel: "Delete All Unlocked", danger: true,
+  });
+  if (!confirmed.go) return;
+  await reviewAction(async () => {
+    let deleted = 0;
+    let skipped = 0;
+    const ids = items.map((i) => i.id);
+    for (let start = 0; start < ids.length; start += 500) {
+      const response = await post("/api/review/delete", { ids: ids.slice(start, start + 500) });
+      deleted += response.deleted;
+      for (const result of response.results) {
+        state.reviewSel.delete(result.id);
+        if (result.ok) state.reviewNotes.delete(result.id);
+        else { state.reviewNotes.set(result.id, result.reason); skipped++; }
+      }
+    }
+    if (deleted) toast(deleted + " " + plural(deleted, "original deleted.", "originals deleted."), "ok");
+    if (skipped) toast(skipped + " " + plural(skipped, "original was kept.", "originals were kept."), "error");
+  });
+}
+
 async function onReviewRestore(item) {
   if (state.reviewBusy) return;
   const r = await askReview({ title: "Restore the original?", text: RESTORE_TEXT, more: item.name, goLabel: "Restore Original" });
@@ -3218,8 +3335,14 @@ function wireReview() {
     }
     updateReviewBar();
   });
-  $("review-restore-sel").addEventListener("click", () => onReviewRestoreMany(selectedReview(reviewDeletable)));
+  $("review-restore-sel").addEventListener("click", () => onReviewRestoreMany(selectedReview(reviewRestorable)));
   $("review-delete-sel").addEventListener("click", () => onReviewDelete(selectedReview(reviewDeletable)));
+  $("review-delete-all").addEventListener("click", onReviewDeleteAll);
+  $("review-redo-form").addEventListener("submit", submitReviewRedo);
+  $("review-redo-cancel").addEventListener("click", () => $("review-redo-dialog").close());
+  $("review-redo-quality").addEventListener("input", updateRedoQuality);
+  $("review-redo-codec").addEventListener("change", () => updateRedoEncoders($("review-redo-encoder").value, $("review-redo-speed").value));
+  $("review-redo-encoder").addEventListener("change", () => updateRedoSpeed($("review-redo-speed").value));
   $("review-remove-sel").addEventListener("click", () => onReviewRemove(selectedReview(reviewRemovable)));
   $("review-reset-btn").addEventListener("click", onResetMarker);
   document.addEventListener("visibilitychange", () => {

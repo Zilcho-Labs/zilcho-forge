@@ -50,6 +50,7 @@ class Comparer:
             original, new = self._files(item_id)
             try:
                 info = probe(new)
+                version = self._versions(original, new)
             except (ProbeError, OSError):
                 raise CompareError("The new video could not be read.") from None
             if not info.duration_s > 0:
@@ -57,7 +58,7 @@ class Comparer:
             moments = [round(info.duration_s * p, 3) for p in MOMENTS]
             self._open[item_id] = {"moments": moments, "offsets": {},
                                    "hdr": info.hdr or info.dolby_vision,
-                                   "files": (original, new)}
+                                   "files": (original, new), "version": version}
             return {"moments": [{"index": n, "seconds": s} for n, s in enumerate(moments)],
                     "hdr": self._open[item_id]["hdr"], "clip_seconds": CLIP_S}
 
@@ -72,9 +73,19 @@ class Comparer:
         session = self._open.get(item_id)
         if session is None or not 0 <= index < len(session["moments"]):
             raise CompareError("Open the comparison again.")
-        if self._files(item_id) != session["files"]:
+        files = self._files(item_id)
+        try:
+            version = self._versions(*files)
+        except OSError:
+            raise CompareError("These videos changed. Open the comparison again.") from None
+        if files != session["files"] or version != session["version"]:
             raise CompareError("These videos changed. Open the comparison again.")
         return session
+
+    @staticmethod
+    def _versions(*files: Path):
+        return tuple((s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+                     for s in (p.stat() for p in files))
 
     def path(self, item_id: int, index: int, side: str, kind: str) -> Path:
         """A still picture (made when first asked for) or a clip made earlier."""

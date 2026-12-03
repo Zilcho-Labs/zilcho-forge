@@ -97,6 +97,13 @@ class ConvertResult:
     skipped: bool = False         # True when audio-only check needed no file rewrite
 
 
+@dataclass(frozen=True)
+class RedoOutput:
+    target: Path
+    sidecars: list[Sidecar]
+    publish: Callable[[Path, ConvertResult], None]
+
+
 def _ffmpeg_detail(stderr: str) -> str:
     lines = stderr.strip().splitlines()
     if len(lines) > 12:
@@ -393,6 +400,7 @@ def convert_file(
     wait_to_replace: Callable[[], str] | None = None,
     wait_poll_s: float = 15.0,
     analyze_audio=analyze_loudness,
+    redo: RedoOutput | None = None,
 ) -> ConvertResult:
     """`wait_to_replace` is asked once the new video is ready: while it answers with a
     reason, the original is left alone and it is asked again every `wait_poll_s` seconds.
@@ -404,7 +412,7 @@ def convert_file(
     src, temp_dir = Path(src), Path(temp_dir)
     tag = uuid.uuid4().hex[:8]
     temp_file = temp_dir / f"{src.stem}.{tag}{TEMP_MARK}.mkv"
-    final = src.with_suffix(".mkv")
+    final = redo.target if redo else src.with_suffix(".mkv")
     # Unique per job, so two jobs that map to the same final name cannot clobber each other.
     staged = final.with_name(f"{final.name}.{tag}{TEMP_MARK}")
     kept_name = src.with_name(src.name + ".original")
@@ -423,7 +431,7 @@ def convert_file(
                         Path(review_dir) if review_dir else None, library_roots or [], on_held,
                         held_is_ours, options or ConvertOptions(), on_sidecar,
                         on_stage or (lambda name: None), hw_read, score_quality, tags,
-                        wait_to_replace, wait_poll_s, analyze_audio)
+                        wait_to_replace, wait_poll_s, analyze_audio, redo)
         result.quality = owned.get("score")
         if not result.skipped:
             if owned.get("audio_note"):
@@ -438,6 +446,8 @@ def convert_file(
                 result.audio_gain_db = owned["audio_gain_db"]
             if owned.get("audio_leveled"):
                 result.audio_leveled = owned["audio_leveled"]
+        if result.ok and redo:
+            redo.publish(staged, result)
         return result
     finally:
         _remove(temp_file)
@@ -509,7 +519,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
              held_is_ours=None, options=ConvertOptions(), on_sidecar=None,
              on_stage=lambda name: None, hw_read=False, score_quality=False,
              tags=None, wait_to_replace=None, wait_poll_s=15.0,
-             analyze_audio=analyze_loudness) -> ConvertResult:
+             analyze_audio=analyze_loudness, redo: RedoOutput | None = None) -> ConvertResult:
     hold = review_dir is not None and not delete_original
     cancelled = lambda: bool(should_cancel and should_cancel())  # noqa: E731
 
@@ -533,16 +543,16 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         return fail("Cancelled.")
 
     # never overwrite some other file
-    if final != src and final.exists():
+    if not redo and final != src and final.exists():
         return fail(f"A different file named {final.name} already exists, so nothing was changed.")
-    if not delete_original and not hold and kept_name.exists():
+    if not redo and not delete_original and not hold and kept_name.exists():
         return fail(f"A backup named {kept_name.name} already exists, so nothing was changed.")
 
     # which tracks to keep; a job that leaves the tracks alone needs no plan
     plan = None
     packed: list[_Packed] = []
     if _changes_tracks(options):
-        sidecars = find_sidecars(src) if options.pack_subtitles else []
+        sidecars = (redo.sidecars if redo else find_sidecars(src)) if options.pack_subtitles else []
         audio_tracks = [t for t in src_info.tracks if t.kind == "audio"]
         originals = [t for t in audio_tracks if not t.forge]
         already_adjusted = any(t.forge for t in audio_tracks)
@@ -646,7 +656,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
     try:
         temp_dir.mkdir(parents=True, exist_ok=True)
         temp_free = shutil.disk_usage(temp_dir).free
-        lib_free = shutil.disk_usage(src.parent).free
+        lib_free = shutil.disk_usage(final.parent).free
     except OSError as e:
         return fail("Could not check the free disk space, so nothing was changed.", str(e))
     if temp_free < src_info.size_bytes or lib_free < src_info.size_bytes * 0.9:
@@ -670,7 +680,8 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
                                     duration_s=src_info.duration_s,
                                     subtitle_codecs=[t.codec for t in src_info.tracks
                                                      if t.kind == "subtitle"],
-                                    hw_read=use_chip, tags=tags)
+                                    hw_read=use_chip, tags=tags,
+                                    metadata_source=final if redo else None)
             except ValueError as e:
                 return fail(str(e) if "10-bit" in str(e) else
                             "That conversion setting is not available for this file.",
@@ -785,7 +796,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
             os.fsync(w.fileno())
     except OSError as e:
         return fail("The new file could not be copied next to the original.", str(e))
-    _copy_permissions(src, staged)
+    _copy_permissions(final if redo else src, staged)
     # check the STAGED bytes before anything is replaced, in every mode
     try:
         staged_info = probe(staged)
@@ -820,8 +831,8 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         changed = True
     if changed:
         return fail("The original changed while converting, so nothing was replaced.")
-    if (final != src and final.exists()) or (not delete_original and not hold
-                                              and kept_name.exists()):
+    if not redo and ((final != src and final.exists()) or (not delete_original and not hold
+                                                           and kept_name.exists())):
         return fail("A file appeared where the new one was going, so nothing was changed.")
     for item in packed:
         try:
@@ -830,6 +841,10 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
             same = False
         if not same:
             return fail(_SUBS_CHANGED, item.sidecar.path.name)
+    if redo:
+        return ConvertResult(True, "Re-encoded from the held original.", final,
+                             warnings=warnings, original_path=src,
+                             original_size=src_info.size_bytes)
 
     # (7) replace. The original is moved aside (never overwritten) whenever its name is reused.
     moved: Path | None = None

@@ -254,6 +254,7 @@
     <button type="button" class="btn btn-small" id="review-remove-sel" data-admin disabled hidden>Remove Selected From List</button>
     <button type="button" class="btn btn-small" id="review-restore-sel" data-admin disabled>Restore Selected</button>
     <button type="button" class="btn btn-danger btn-small" id="review-delete-sel" data-admin disabled>Delete Selected</button>
+    <button type="button" class="btn btn-danger btn-danger-fill" id="review-delete-all" data-admin disabled>Delete All Unlocked</button>
   </div>
   <ul class="review-list" id="review-list" aria-labelledby="review-h"></ul>
   <p class="empty" id="review-empty" hidden>Nothing is waiting. After a conversion, old videos show up here so you can test the new ones first.</p>
@@ -824,7 +825,31 @@
     <figure><video id="clip-new" controls playsinline muted preload="auto"></video><figcaption>New</figcaption></figure>
     <button type="button" class="btn btn-small" id="clip-both">Play Both</button>
   </div>
-  <div class="dialog-actions"><button type="button" class="btn btn-ghost" id="compare-close">Close</button></div>
+  <div class="dialog-actions">
+    <button type="button" class="btn" id="compare-redo" data-admin>Redo from Original</button>
+    <button type="button" class="btn btn-ghost" id="compare-close">Close</button>
+  </div>
+</dialog>
+
+<dialog id="review-redo-dialog" class="dialog glass" aria-labelledby="review-redo-h">
+  <form id="review-redo-form" class="review-redo-form">
+    <h2 id="review-redo-h">Redo from Original</h2>
+    <p class="muted" id="review-redo-name"></p>
+    <p class="field-note">Forge keeps the original in Waiting to Delete. The current library copy stays in place until the redo passes verification.</p>
+    <label class="field">Video format <select id="review-redo-codec"></select></label>
+    <label class="field">Encoder <select id="review-redo-encoder"></select></label>
+    <label class="field" id="review-redo-speed-field">Speed <select id="review-redo-speed"></select></label>
+    <div class="field">
+      <label for="review-redo-quality">Picture quality <output id="review-redo-value" for="review-redo-quality"></output></label>
+      <input id="review-redo-quality" type="range" min="0" max="4" step="1" value="2" aria-describedby="review-redo-hint">
+      <p class="field-note" id="review-redo-hint">Higher quality usually makes a larger file.</p>
+    </div>
+    <p class="field-note" id="review-redo-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-ghost" id="review-redo-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="review-redo-submit">Queue Redo</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="sample-dialog" class="dialog compare-dialog glass" aria-labelledby="sample-h">

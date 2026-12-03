@@ -368,7 +368,7 @@ select option:disabled { color: var(--muted); }
 .review-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 0; }
 .review-warning p { flex: 1 1 300px; overflow-wrap: anywhere; }
 .review-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.review-bar .btn-danger { margin-left: auto; }
+.review-bar #review-delete-sel { margin-left: auto; }
 .review-list { display: flex; flex-direction: column; gap: 10px; }
 .rv {
   display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 8px 12px;
@@ -384,6 +384,11 @@ select option:disabled { color: var(--muted); }
 .rv-msg { font-size: 0.85rem; color: var(--yellow); overflow-wrap: anywhere; }
 .rv-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .rv-actions .btn { font-size: 0.9rem; padding: 0 14px; }
+.rv-actions .review-lock { min-width: 44px; padding: 0 10px; }
+.review-lock[aria-pressed="true"] { border-color: var(--accent); }
+.review-redo-form { display: grid; gap: 12px; }
+#review-redo-value { margin-left: auto; color: var(--text); }
+#review-redo-error { color: var(--red); }
 .chip.ok { color: var(--green); background: rgba(61, 220, 132, 0.1); border-color: rgba(61, 220, 132, 0.4); }
 .btn-danger { border-color: rgba(255, 93, 108, 0.5); }
 .btn-danger-fill { background: rgba(255, 93, 108, 0.22); color: #ffd9dd; border-color: var(--red); }
@@ -393,6 +398,7 @@ select option:disabled { color: var(--muted); }
   .rv { grid-template-columns: 44px minmax(0, 1fr); }
   .rv-actions { grid-column: 1 / -1; justify-content: stretch; }
   .rv-actions .btn { flex: 1 1 180px; }
+  .rv-actions .review-lock { flex: 0 0 44px; }
 }
 .dialog .tip-bubble { left: auto; right: 0; transform: none; max-width: min(260px, 70vw); }
 

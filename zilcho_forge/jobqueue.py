@@ -9,18 +9,19 @@ from pathlib import Path
 
 from zilcho_forge import estimate, naming, prefs, rename, tags
 from zilcho_forge.config import Settings
-from zilcho_forge.convert import ConvertResult, cleanup_stale_temp, convert_file, path_key
-from zilcho_forge.db import Database, JobRow
+from zilcho_forge.convert import ConvertResult, RedoOutput, cleanup_stale_temp, convert_file, path_key
+from zilcho_forge.db import Database, JobRow, ReviewRow
 from zilcho_forge.options import ConvertOptions
 from zilcho_forge.probe import probe
 from zilcho_forge.tracks import find_sidecars
-from zilcho_forge.review import record_sidecar, review_status
+from zilcho_forge.review import RedoError, ReviewService, record_sidecar, review_status
 
 log = logging.getLogger(__name__)
 
 _CANCELLED = "Cancelled."
 _CRASH_REASON = "Something went wrong while converting this file."
 _PROGRESS_INTERVAL_S = 1.0
+_PAUSED_KEY = "queue_manually_paused"
 _CLAIM_PAGE = 20
 _MISSES = 3  # failed checks in a row before a waiting swap goes ahead without that server
 _RECORD_WARNING = ("Converted, but the library record could not be updated. "
@@ -67,7 +68,7 @@ class JobQueue:
         self._settings = settings
         self._convert = convert
         self._lock = threading.RLock()
-        self._paused = False
+        self._paused = db.get_meta(_PAUSED_KEY) == "1"
         self._running: dict[int, str] = {}  # job id -> final output key
         self._cancel: set[int] = set()
         self._stop = threading.Event()
@@ -76,6 +77,7 @@ class JobQueue:
         # Cleared by start() while the background start-up cleanup runs; set (= done) otherwise.
         self.startup_done = threading.Event()
         self.startup_done.set()
+        self._review = ReviewService(db, settings, self.startup_done)
 
     # ---- control -------------------------------------------------------
     @property
@@ -83,10 +85,14 @@ class JobQueue:
         return self._paused
 
     def pause(self) -> None:
-        self._paused = True
+        with self._lock:
+            self._db.set_meta(_PAUSED_KEY, "1")
+            self._paused = True
 
     def resume(self) -> None:
-        self._paused = False
+        with self._lock:
+            self._db.set_meta(_PAUSED_KEY, "0")
+            self._paused = False
 
     def enqueue(self, paths: list[Path], options: JobOptions, priority: int = 0,
                 user_id: int | None = None, user_name: str = "") -> list[int]:
@@ -114,10 +120,15 @@ class JobQueue:
 
     def retry_failed(self, only_user: int | None = None) -> int:
         count = 0
+        redos = []
         with self._lock:
             active = self._db.active_job_paths()
             for job in self._db.jobs("failed"):
                 if job.archived or (only_user is not None and job.user_id != only_user):
+                    continue
+                if job.redo_item_id is not None:
+                    if only_user is None:
+                        redos.append(job)
                     continue
                 row = self._db.get(job.path)
                 if row is None or row.state != "failed" or job.path in active:
@@ -129,7 +140,36 @@ class JobQueue:
                                     subs_since=None)
                 self._db.set_state(job.path, "queued")
                 count += 1
+        for job in sorted(redos, key=lambda job: job.id, reverse=True):
+            try:
+                self._review.queue_redo(job.redo_item_id, lambda item: self._retry_redo(job, item))
+            except (RedoError, OSError):
+                continue
+            count += 1
         return count
+
+    def _check_redo_path(self, path: str) -> None:
+        if any(_final_key(p) == _final_key(path) for p in self._db.active_job_paths()):
+            raise RedoError("A conversion is already queued for this video.")
+
+    def _retry_redo(self, job: JobRow, item: ReviewRow) -> int:
+        with self._lock:
+            current = self._db.job(job.id)
+            if (current is None or current.status != "failed" or current.archived
+                    or _norm(job.path) != _norm(item.final_path) or (item.job_id or 0) >= job.id):
+                raise RedoError("A newer conversion is available for this video.")
+            self._check_redo_path(item.final_path)
+            self._db.update_job(job.id, status="queued", progress=0.0, reason="", detail="",
+                                finished_at=None, started_at=None, redo_publish="")
+            return job.id
+
+    def enqueue_redo(self, item: ReviewRow, options: JobOptions,
+                     user_id: int, user_name: str) -> int:
+        with self._lock:
+            self._check_redo_path(item.final_path)
+            return self._db.add_job(item.final_path, options.codec, options.encoder_id, False,
+                                    options.device, 0, item.original_size, options.convert,
+                                    user_id=user_id, user_name=user_name, redo_item_id=item.id)
 
     def cancel(self, job_id: int) -> None:
         job = self._db.job(job_id)
@@ -141,7 +181,8 @@ class JobQueue:
                 return
             if job.status == "queued":
                 self._db.update_job(job_id, status="cancelled", finished_at=time.time())
-                self._db.set_state(job.path, "pending")
+                if job.redo_item_id is None:
+                    self._db.set_state(job.path, "pending")
             elif job.status == "running":
                 self._cancel.add(job_id)
 
@@ -161,7 +202,8 @@ class JobQueue:
                 if job.status == "queued":
                     self._db.update_job(job_id, status="cancelled", finished_at=time.time(),
                                         archived=1)
-                    self._db.set_state(job.path, "pending")
+                    if job.redo_item_id is None:
+                        self._db.set_state(job.path, "pending")
                 else:
                     self._db.update_job(job_id, archived=1)
                 unfinished.append(job_id)
@@ -336,6 +378,9 @@ class JobQueue:
             extra["hw_read"] = True
         if switches.quality_score:
             extra["score_quality"] = True
+        if job.redo_item_id is not None:
+            self._run_redo(job, on_progress, on_stage, unchecked, extra)
+            return
         state, warning = review_status(self._settings, self._db)
         if state in ("marker", "foreign"):
             # wrong or empty waiting folder: never start in hold mode, never fall back silently
@@ -425,6 +470,48 @@ class JobQueue:
                 self._subs.after(job.id, result.new_path)
             except Exception:
                 log.exception("could not ask for subtitles after job %s", job.id)
+
+    def _run_redo(self, job: JobRow, on_progress, on_stage, unchecked, extra) -> None:
+        def publish(staged, result):
+            result.warnings.extend(
+                f"{name} could not be reached before Forge replaced the video."
+                for name in sorted(unchecked))
+            self._review.publish_redo(job, staged, final, before, result)
+
+        try:
+            held, final, before, sidecars = self._review.redo_inputs(job)
+            result = self._convert(
+                held, job.codec, job.encoder_id, self._settings.temp_dir,
+                False, self._settings.threads, job.device, options=job.options,
+                on_progress=on_progress, on_stage=on_stage,
+                should_cancel=lambda: job.id in self._cancel, full_check=True,
+                redo=RedoOutput(final, sidecars, publish), **extra)
+        except Exception as e:
+            current = self._db.job(job.id)
+            try:
+                if current.status == "done" or self._review.recover_redo(current):
+                    self._refresh_redo(job.path)
+                    return
+            except Exception:
+                log.exception("Could not record published redo %s. It will be checked at startup.", job.id)
+                return
+            reason = str(e) if isinstance(e, RedoError) else "Forge could not finish the redo."
+            result = ConvertResult(False, reason, detail="" if isinstance(e, RedoError) else str(e))
+        if result.ok:
+            self._refresh_redo(job.path)
+            self._record_audio_ok(Path(job.path), result)
+            return
+        status = "cancelled" if result.reason == _CANCELLED or job.id in self._cancel else "failed"
+        self._db.update_job(job.id, status=status, reason=result.reason, detail=result.detail,
+                            warnings=result.warnings, finished_at=time.time(), redo_publish="")
+
+    def _refresh_redo(self, path) -> None:
+        try:
+            self._db.upsert_file(probe(Path(path)), state="done")
+            self._db.set_state(path, "done")
+            self._db.mark_handled(path)
+        except Exception:
+            log.exception("Could not refresh the library record for redo %s", path)
 
     def _with_subtitles(self, job: JobRow, review) -> ConvertOptions:
         """For "subtitles first": pack the files beside the video, the requested languages
@@ -624,10 +711,16 @@ class JobQueue:
             # Only keep-mode jobs create ".original" files (and their own name is guaranteed
             # free of one), so only those may have a kept original restored. A job that was
             # running under 0.1 may be a delete-mode one.
-            restore_for = {path_key(j.path) for j in crashed if not j.delete_original}
+            restore_for = {path_key(j.path) for j in crashed
+                           if not j.delete_original and j.redo_item_id is None}
             for job in crashed:
-                self._db.update_job(job.id, status="queued", progress=0.0, started_at=None)
-                self._db.set_state(job.path, "queued")
+                if job.redo_item_id is not None and self._review.recover_redo(job):
+                    self._refresh_redo(job.path)
+                    continue
+                self._db.update_job(job.id, status="queued", progress=0.0, started_at=None,
+                                    redo_publish="")
+                if job.redo_item_id is None:
+                    self._db.set_state(job.path, "queued")
         for job in crashed:  # interrupted: monitoring goes back until it runs again
             self._tell_arr(job, None)
         state, _ = review_status(self._settings, self._db)

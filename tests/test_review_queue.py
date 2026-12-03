@@ -1,5 +1,6 @@
 """Waiting folder wired through the job queue, scanner and API."""
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -157,7 +158,7 @@ class Api:
         self.db = self.app.state.db
         self.review = self.settings.review_dir
 
-    def item(self, rel="a.mkv"):
+    def item(self, rel="a.mkv", job_id=None):
         final = self.lib / rel
         held = self.review / "Library" / rel
         held.parent.mkdir(parents=True, exist_ok=True)
@@ -166,7 +167,7 @@ class Api:
         shutil.copy(self.hevc, final)
         self.db.upsert_file(probe(final))
         return self.db.add_review_item(final, final, held, held.stat().st_size,
-                                       final.stat().st_size)
+                                       final.stat().st_size, job_id)
 
 
 @pytest.fixture
@@ -178,6 +179,116 @@ def test_settings_endpoint_reports_review_state(api):
     s = api.client.get("/api/settings").json()
     assert s["review_dir"] == api.review.as_posix()
     assert s["review_ready"] is True and s["review_warning"] == ""
+
+
+def test_delete_many_keeps_locked_originals_even_with_force(api):
+    locked = api.item("locked.mkv")
+    unlocked = api.item("unlocked.mkv")
+    protected = Path(api.db.review_item(locked).held_path)
+    current = Path(api.db.review_item(unlocked).final_path)
+    assert api.client.post(f"/api/review/{locked}/lock", json={"locked": True}).status_code == 200
+    res = api.client.post("/api/review/delete", json={"ids": [locked, unlocked]}).json()
+    assert res["deleted"] == 1 and current.exists()
+    assert api.client.post(f"/api/review/{locked}/delete", json={"force": True}).status_code == 409
+    assert protected.exists()
+    assert api.client.get("/api/review").json()["items"][0]["locked"] is True
+    assert api.client.post(f"/api/review/{locked}/lock", json={"locked": False}).status_code == 200
+    assert api.client.post(f"/api/review/{locked}/delete").status_code == 200
+
+
+_REDO = {"codec": "h264", "encoder": "cpu", "speed": "medium", "quality": "best"}
+
+
+def test_redo_uses_held_original_and_keeps_lock_and_held_subtitles(api):
+    from zilcho_forge.options import ConvertOptions
+
+    previous = api.db.add_job(api.lib / "original.mkv", "hevc", "cpu", False, None, 0,
+                              api.h264.stat().st_size,
+                              ConvertOptions(pack_subtitles=True, move_subtitles=True))
+    api.db.update_job(previous, status="done")
+    item_id = api.item("original.mkv", job_id=previous)
+    item = api.db.review_item(item_id)
+    held, final = Path(item.held_path), Path(item.final_path)
+    tagged = final.with_name("tagged.mkv")
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(final), "-map", "0", "-c", "copy",
+                    "-metadata", "title=Test title", str(tagged)], check=True, capture_output=True)
+    tagged.replace(final)
+    api.db.update_review_item(item_id, new_size=final.stat().st_size)
+    current, original = final.read_bytes(), held.read_bytes()
+    sub = held.with_name("original.en.forced.srt")
+    sub.write_text("1\n00:00:00,200 --> 00:00:00,600\nTest\n", encoding="utf-8")
+    api.db.update_review_item(item_id, locked=1,
+                              sidecars=[{"source": str(final.with_suffix(".en.forced.srt")),
+                                         "held": str(sub), "size": sub.stat().st_size}])
+    response = api.client.post(f"/api/review/{item_id}/redo", json=_REDO)
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job_id"]
+    assert api.client.post(f"/api/review/{item_id}/redo", json=_REDO).status_code == 409
+    assert api.client.post(f"/api/review/{item_id}/restore").status_code == 409
+    assert api.client.post(f"/api/review/{item_id}/compare").status_code == 200
+    assert final.read_bytes() == current
+    assert api.app.state.queue.run_once()
+    job = api.db.job(job_id)
+    assert job.status == "done", (job.reason, job.detail)
+    item = api.db.review_item(item_id)
+    assert item.job_id == job_id and item.status == "waiting" and item.locked
+    assert held.read_bytes() == original and sub.is_file()
+    assert final.read_bytes() != current and item.new_size == final.stat().st_size
+    info = probe(final)
+    assert info.video_codec == "h264" and info.subtitle_tracks == 1
+    tags = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags=title",
+                           "-of", "default=nw=1:nk=1", str(final)], check=True,
+                          capture_output=True, text=True)
+    assert tags.stdout.strip() == "Test title"
+    stale = api.client.get(f"/api/review/{item_id}/compare/0/new.png")
+    assert stale.status_code == 409 and "changed" in stale.json()["detail"]
+    row = api.client.get("/api/review").json()["items"][0]
+    assert row["redo_status"] == "" and row["redo_settings"]["quality"] == "best"
+
+
+def test_failed_redo_keeps_current_copy_and_original(api, monkeypatch):
+    from zilcho_forge.convert import ConvertResult
+
+    item_id = api.item()
+    item = api.db.review_item(item_id)
+    held, final = Path(item.held_path), Path(item.final_path)
+    original, current = held.read_bytes(), final.read_bytes()
+    response = api.client.post(f"/api/review/{item_id}/redo", json=_REDO)
+    assert response.status_code == 200
+    assert api.client.post(f"/api/review/{item_id}/delete", json={"force": True}).status_code == 409
+    monkeypatch.setattr(api.app.state.queue, "_convert",
+                        lambda *a, **kw: ConvertResult(False, "The playback check failed."))
+    assert api.app.state.queue.run_once()
+    job = api.db.job(response.json()["job_id"])
+    assert job.status == "failed" and job.reason == "The playback check failed."
+    assert held.read_bytes() == original and final.read_bytes() == current
+    assert api.db.review_item(item_id) == item
+
+
+def test_redo_recovers_after_publish_before_database_commit(api, monkeypatch):
+    class Interrupted(BaseException):
+        pass
+
+    item_id = api.item()
+    item = api.db.review_item(item_id)
+    response = api.client.post(f"/api/review/{item_id}/redo", json=_REDO)
+    assert response.status_code == 200
+    finish = api.db.finish_review_redo
+
+    def interrupt(*args):
+        raise Interrupted
+
+    monkeypatch.setattr(api.db, "finish_review_redo", interrupt)
+    with pytest.raises(Interrupted):
+        api.app.state.queue.run_once()
+    job_id = response.json()["job_id"]
+    assert api.db.job(job_id).status == "running"
+    assert probe(item.final_path).video_codec == "h264"
+    monkeypatch.setattr(api.db, "finish_review_redo", finish)
+    api.app.state.queue.cleanup_temp()
+    assert api.db.job(job_id).status == "done"
+    assert api.db.review_item(item_id).job_id == job_id
+    assert Path(item.held_path).is_file()
 
 
 def test_settings_endpoint_without_review_dir(tmp_path, samples):
@@ -222,7 +333,9 @@ def test_get_review_lists_items(api):
                   "saved": row.original_size - row.new_size, "created_at": row.created_at,
                   "status": "waiting", "note": "", "held_present": True, "new_present": True,
                   "linked": False, "quality": None, "quality_note": "", "audio_note": "",
-                  "repair_note": ""}
+                  "repair_note": "", "locked": False, "redo_status": "",
+                  "redo_settings": {"codec": "hevc", "encoder": "cpu", "quality": "balanced",
+                                    "speed": "medium"}}
     assert r["count"] == 1 and r["bytes_waiting"] == row.original_size
 
 

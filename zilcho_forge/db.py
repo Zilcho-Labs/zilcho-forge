@@ -64,7 +64,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     subs_path TEXT NOT NULL DEFAULT '',
     subs_note TEXT NOT NULL DEFAULT '',
     subs_since REAL,
-    subs_tries INTEGER NOT NULL DEFAULT 0
+    subs_tries INTEGER NOT NULL DEFAULT 0,
+    redo_item_id INTEGER,
+    redo_publish TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -96,7 +98,8 @@ CREATE TABLE IF NOT EXISTS review_items (
     marker_id TEXT NOT NULL DEFAULT '',
     sidecars TEXT NOT NULL DEFAULT '[]',
     renamed TEXT NOT NULL DEFAULT '[]',
-    closed_at REAL
+    closed_at REAL,
+    locked INTEGER NOT NULL DEFAULT 0
 )
 """
 
@@ -207,7 +210,7 @@ CREATE TABLE IF NOT EXISTS audio_checks (
 
 ReviewStatus = Literal["waiting", "deleted", "restored", "missing", "superseded", "dismissed"]
 _REVIEW_COLUMNS = {"status", "note", "held_path", "final_path", "new_size", "linked",
-                   "marker_id", "sidecars", "renamed", "closed_at"}
+                   "marker_id", "sidecars", "renamed", "closed_at", "locked"}
 
 
 @dataclass(frozen=True)
@@ -230,6 +233,7 @@ class ReviewRow:
     # names changed after the conversion: [{"from": path, "to": path}], the video first
     renamed: list[dict] = field(default_factory=list)
     closed_at: float | None = None  # when it stopped waiting (deleted, restored, ...)
+    locked: bool = False
 
 
 def _renamed(text: str | None) -> list[dict]:
@@ -258,6 +262,7 @@ def _sidecars(text: str | None) -> list[dict]:
 def _review_row(r) -> "ReviewRow":
     d = dict(r)
     d["linked"] = bool(d.get("linked"))
+    d["locked"] = bool(d.get("locked"))
     d["sidecars"] = _sidecars(d.get("sidecars"))
     d["renamed"] = _renamed(d.get("renamed"))
     return ReviewRow(**d)
@@ -269,7 +274,7 @@ JobStatus = Literal["queued", "running", "done", "failed", "cancelled"]
 _JOB_COLUMNS = {"status", "progress", "reason", "detail", "warnings", "bytes_saved",
                 "new_size", "original_size", "started_at", "finished_at", "delete_original",
                 "archived", "stage", "quality", "quality_note", "audio_note", "repair_note", "subs_state",
-                "subs_id", "subs_path", "subs_note", "subs_since", "subs_tries"}
+                "subs_id", "subs_path", "subs_note", "subs_since", "subs_tries", "redo_publish"}
 
 
 @dataclass(frozen=True)
@@ -307,6 +312,8 @@ class JobRow:
     subs_tries: int = 0
     user_id: int | None = None  # who added it; None: a rule, or before sign-in existed
     user_name: str = ""
+    redo_item_id: int | None = None
+    redo_publish: str = ""
 
 
 @dataclass(frozen=True)
@@ -424,9 +431,14 @@ class Database:
                                ("subs_since", "REAL"),
                                ("subs_tries", "INTEGER NOT NULL DEFAULT 0"),
                                ("user_id", "INTEGER"),
-                               ("user_name", "TEXT NOT NULL DEFAULT ''")):
+                               ("user_name", "TEXT NOT NULL DEFAULT ''"),
+                               ("redo_item_id", "INTEGER"),
+                               ("redo_publish", "TEXT NOT NULL DEFAULT ''")):
                 if name not in cols:  # names come from this list only
                     self._conn.execute(f"ALTER TABLE jobs ADD COLUMN {name} {kind}")
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS active_review_redos ON jobs(redo_item_id) "
+                "WHERE redo_item_id IS NOT NULL AND status IN ('queued','running')")
             cols = {r[1] for r in self._conn.execute("PRAGMA table_info(review_items)")}
             if "linked" not in cols:
                 self._conn.execute(
@@ -442,6 +454,9 @@ class Database:
                     "ALTER TABLE review_items ADD COLUMN renamed TEXT NOT NULL DEFAULT '[]'")
             if "closed_at" not in cols:
                 self._conn.execute("ALTER TABLE review_items ADD COLUMN closed_at REAL")
+            if "locked" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE review_items ADD COLUMN locked INTEGER NOT NULL DEFAULT 0")
             # one-off: rows from earlier dev versions that never knew their converted file
             self._conn.execute(
                 "UPDATE review_items SET status='missing', "
@@ -564,15 +579,15 @@ class Database:
     def add_job(self, path, codec: str, encoder_id: str, delete_original: bool,
                 device: str | None, priority: int, original_size: int,
                 options: ConvertOptions | None = None, user_id: int | None = None,
-                user_name: str = "") -> int:
+                user_name: str = "", redo_item_id: int | None = None) -> int:
         with self._lock:
             cur = self._conn.execute(
                 "INSERT INTO jobs (path, codec, encoder_id, delete_original, device, "
-                "priority, status, original_size, created_at, options, user_id, user_name) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "priority, status, original_size, created_at, options, user_id, user_name, "
+                "redo_item_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (_key(path), codec, encoder_id, int(delete_original), device, priority,
                  "queued", original_size, time.time(),
-                 (options or ConvertOptions()).to_json(), user_id, user_name))
+                 (options or ConvertOptions()).to_json(), user_id, user_name, redo_item_id))
             self._conn.commit()
             return int(cur.lastrowid)
 
@@ -1080,6 +1095,22 @@ class Database:
             r = self._conn.execute(
                 "SELECT * FROM review_items WHERE id=?", (item_id,)).fetchone()
         return _review_row(r) if r else None
+
+    def active_review_redos(self) -> dict[int, str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT redo_item_id, status FROM jobs "
+                "WHERE redo_item_id IS NOT NULL AND status IN ('queued','running')").fetchall()
+        return dict(map(tuple, rows))
+
+    def finish_review_redo(self, job_id: int, item_id: int, size: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE review_items SET job_id=?, new_size=? WHERE id=?",
+                (job_id, size, item_id))
+            self._conn.execute(
+                "UPDATE jobs SET status='done', progress=1, finished_at=?, redo_publish='' WHERE id=?",
+                (time.time(), job_id))
 
     def review_item_by_held(self, held_path,
                             statuses: tuple[str, ...] = ("waiting", "missing")) -> ReviewRow | None:

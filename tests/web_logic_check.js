@@ -81,8 +81,21 @@ vm.runInContext('state.review = { ready: true, items: [] }', ctx);
 
   // missing rows can be ticked for removal, never for delete
   assert.strictEqual(ctx.reviewKind(gone), "remove");
-  assert.strictEqual(ctx.reviewKind({ status: "waiting", held_present: true }), "delete");
+  assert.strictEqual(ctx.reviewKind({ status: "waiting", held_present: true }), "waiting");
   assert.strictEqual(ctx.reviewKind({ status: "waiting", held_present: false }), "");
+
+  calls.length = 0;
+  vm.runInContext(`state.review.items = [
+    { id: 1, status: "waiting", held_present: true, locked: true },
+    { id: 2, status: "waiting", held_present: true, redo_status: "queued" },
+    { id: 3, status: "waiting", held_present: true },
+  ]`, ctx);
+  ctx.post = async (path, body) => {
+    calls.push([path, body]);
+    return { deleted: 0, results: [{ id: 3, ok: false, reason: "The new video is missing." }] };
+  };
+  await ctx.onReviewDeleteAll();
+  assert.strictEqual(JSON.stringify(calls), JSON.stringify([["/api/review/delete", { ids: [3] }]]));
 
   // values made inside the page have their own Array type, so compare them as text
   const same = (a, b) => assert.strictEqual(JSON.stringify(a), JSON.stringify(b));

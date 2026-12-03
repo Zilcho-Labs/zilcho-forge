@@ -81,6 +81,14 @@ def folder_entries(folder: Path) -> list[os.DirEntry]:
         return []
 
 
+def sidecar_from_name(video: Path, original_name: Path, path: Path) -> Sidecar:
+    """Read the language and flags from a subtitle's name before it was moved."""
+    stem = original_name.stem
+    tokens = (stem[len(video.stem) + 1:].split(".")
+              if stem.casefold().startswith(video.stem.casefold() + ".") else [])
+    return _read_tokens(path, tokens)
+
+
 def find_sidecars(video: Path, entries: list[os.DirEntry] | None = None) -> list[Sidecar]:
     """Subtitle files named "<video name>.srt" or "<video name>.<words>.srt" (.ass, .ssa too).
 

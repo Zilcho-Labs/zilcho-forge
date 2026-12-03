@@ -4,6 +4,12 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.1.4 (December 2, 2026)
+
+- Redo a conversion from its held original in Waiting to Delete or Compare. Choose picture quality, video format, encoder, and supported speeds. The current library copy stays available until the redo passes verification.
+- Lock originals you want to keep for testing. Delete All Unlocked asks for confirmation and keeps locked originals, originals in use by a redo, and originals whose converted copies fail the safety check.
+- A manually paused queue stays paused when Forge restarts.
+
 ## 1.1.3 (December 1, 2026)
 
 - A conversion can now finish when an excluded audio track ran past the end of the movie, after Forge verifies that the complete picture and requested tracks are present. A purple note in History and Waiting to Delete explains what happened.

@@ -77,7 +77,10 @@ def test_pause_stops_new_jobs(env):
     assert q.paused
     assert q.run_once() is False
     assert env.calls == []
+    q = env.queue(env.ok_convert)
+    assert q.paused and not q.run_once()
     q.resume()
+    q = env.queue(env.ok_convert)
     assert not q.paused
     assert q.run_once() is True
 

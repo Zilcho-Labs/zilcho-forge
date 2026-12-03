@@ -99,6 +99,8 @@ POST /api/review/delete
 POST /api/review/dismiss
 POST /api/review/restore
 POST /api/review/{item_id}/dismiss
+POST /api/review/{item_id}/lock
+POST /api/review/{item_id}/redo
 POST /api/review/{item_id}/delete
 POST /api/review/{item_id}/restore
 GET /api/notifications
