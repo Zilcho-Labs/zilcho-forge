@@ -226,6 +226,21 @@ def test_queue_folder_expansion_skips_files_already_in_target(env):
     assert body["skipped"] == 1
 
 
+def test_same_codec_can_be_queued_for_a_supported_bit_depth_change(tmp_path, clips):
+    cpu = Encoder("cpu", "Processor", ["h264", "hevc"], True, "", ten_bit_codecs=["h264"])
+    env = Env(tmp_path, clips, detect=lambda: [cpu])
+    source = env.video("a.mp4", env.h264)
+    env.scan()
+    body = {"paths": [posix(source)], "codec": "h264", "encoder": "cpu"}
+    assert env.client.post("/api/queue", json=body).json()["queued"] == 0
+    unsupported = env.client.post("/api/queue", json={**body, "codec": "hevc", "output_bit_depth": 10})
+    assert unsupported.status_code == 400 and "10-bit test" in unsupported.json()["detail"]
+    queued = env.client.post("/api/queue", json={**body, "output_bit_depth": 10})
+    assert queued.status_code == 200 and queued.json()["queued"] == 1
+    job = env.app.state.db.job(queued.json()["job_ids"][0])
+    assert job.options.output_bit_depth == 10
+
+
 def test_queue_duplicate_paths_and_active_jobs_counted_skipped(env):
     a = posix(env.lib / "Movies" / "Action" / "a.mp4")
     body = env.client.post("/api/queue", json={"paths": [a, a], "codec": "hevc",
@@ -292,7 +307,7 @@ def test_hardware_endpoint_shape(env):
     hw = env.client.get("/api/hardware").json()
     assert hw["ready"] is True
     assert [e["id"] for e in hw["encoders"]] == ["cpu", "qsv", "nvenc", "vaapi"]
-    assert set(hw["encoders"][0]) == {"id", "label", "codecs", "available", "reason", "speeds"}
+    assert set(hw["encoders"][0]) == {"id", "label", "codecs", "available", "reason", "speeds", "ten_bit_codecs"}
     assert hw["recommended"] == {"encoder_id": "qsv", "codec": "hevc"}
     assert isinstance(hw["av1_note"], str) and "AV1" in hw["av1_note"]
 

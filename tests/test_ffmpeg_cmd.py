@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from zilcho_forge.ffmpeg_cmd import build_command
+from zilcho_forge.ffmpeg_cmd import build_command, quality_controls
 from zilcho_forge.hardware import hw_filter, hw_init_args
 from zilcho_forge.options import ConvertOptions
 
@@ -12,6 +12,20 @@ DST = Path("/media/out.mkv")
 
 def _after(cmd, flag):
     return cmd[cmd.index(flag) + 1]
+
+
+@pytest.mark.parametrize(("encoder", "flag", "metric"), [
+    ("cpu", "-crf", "CRF"), ("qsv", "-global_quality", "Global Quality"),
+    ("nvenc", "-cq", "CQ"), ("vaapi", "-qp", "QP"),
+])
+def test_exact_encoder_quality_reaches_ffmpeg(encoder, flag, metric):
+    options = ConvertOptions(quality_value=19)
+    assert ConvertOptions.from_json(options.to_json()) == options
+    cmd = build_command(SRC, DST, "hevc", encoder, 2, options=options)
+    assert _after(cmd, flag) == "19"
+    control = quality_controls()[encoder]["hevc"]
+    default = build_command(SRC, DST, "hevc", encoder, 2)
+    assert control["metric"] == metric and control["presets"]["balanced"] == int(_after(default, flag))
 
 
 def test_cpu_h265_args():

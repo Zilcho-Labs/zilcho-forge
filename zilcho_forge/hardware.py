@@ -24,6 +24,7 @@ class Encoder:
     available: bool
     reason: str
     speeds: list[str] = field(default_factory=list)  # speed steps that may be offered
+    ten_bit_codecs: list[str] = field(default_factory=list)
 
 
 def _ffmpeg_ok(run, cmd: list[str]) -> bool:
@@ -68,14 +69,37 @@ def hw_filter(encoder_id: str, bit_depth: int = 8) -> str | None:
     return None
 
 
-def _test_cmd(encoder: str, kind: str, device: Path | None, preset: str | None = None) -> list[str]:
+def pixel_format_args(kind: str, codec: str, depth: int) -> list[str]:
+    if kind == "cpu":
+        args = ["-pix_fmt", "yuv420p10le" if depth == 10 else "yuv420p"]
+        return args + ["-profile:v", "high10"] if depth == 10 and codec == "h264" else args
+    args = ["-pix_fmt", "p010le" if depth == 10 else "yuv420p"] if kind == "nvenc" else []
+    return args + ["-profile:v", "main10"] if depth == 10 and codec == "hevc" else args
+
+
+def _test_cmd(encoder: str, kind: str, device: Path | None, preset: str | None = None,
+              codec: str = "", depth: int = 8) -> list[str]:
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
     cmd += hw_init_args(kind, str(device) if device else None)
-    cmd += ["-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.2"]
-    vf = hw_filter(kind)
+    source = "color=c=black:s=256x144:d=0.2"
+    if depth == 10 and kind in ("cpu", "nvenc"):
+        source += ",format=" + ("yuv420p10le" if kind == "cpu" else "p010le")
+    cmd += ["-f", "lavfi", "-i", source]
+    vf = hw_filter(kind, depth)
     if vf:
         cmd += ["-vf", vf]
     cmd += ["-c:v", encoder]
+    if depth == 10:
+        pixels = pixel_format_args(kind, codec, depth)
+        if "-pix_fmt" in pixels:
+            pixels[1] = "+" + pixels[1]  # fail this probe if FFmpeg would substitute a format
+        cmd += pixels
+    if kind == "cpu":
+        cmd += ["-threads", "1"]
+        if codec == "hevc":
+            cmd += ["-x265-params", "pools=1:frame-threads=1"]
+        elif codec == "av1":
+            cmd += ["-svtav1-params", "lp=1", "-preset", "10"]
     if preset:
         cmd += ["-preset", preset]
     return cmd + ["-f", "null", "-"]
@@ -127,8 +151,17 @@ def _cpu(names) -> Encoder:
     return Encoder("cpu", label, codecs, True, "This copy of ffmpeg cannot encode AV1 on the CPU, so AV1 is not offered.", speeds)
 
 
+def _check_ten_bit(run, encoder: Encoder, device: Path | None) -> None:
+    for codec in encoder.codecs:
+        if codec == "h264" and encoder.id != "cpu":
+            continue
+        name = CPU_NAMES[codec] if encoder.id == "cpu" else f"{codec}_{encoder.id}"
+        if _ffmpeg_ok(run, _test_cmd(name, encoder.id, device, codec=codec, depth=10)):
+            encoder.ten_bit_codecs.append(codec)
+
+
 def detect(run=subprocess.run, dri_path: Path = Path("/dev/dri"), nvidia_path: Path = Path("/dev/nvidia0")) -> list[Encoder]:
-    """Probe all encoders. Slow (up to 13 sequential test encodes): callers must run it in the background and cache the result."""
+    """Probe encoders and supported 10-bit modes. Call in the background and cache the result."""
     dri_path = Path(dri_path)
     try:
         names = _encoder_names(run)
@@ -147,7 +180,7 @@ def detect(run=subprocess.run, dri_path: Path = Path("/dev/dri"), nvidia_path: P
     nvidia_present = Path(nvidia_path).exists() or _ffmpeg_ok(run, ["nvidia-smi"])
     nv_missing = "" if nvidia_present else "No NVIDIA graphics card found. Add the NVIDIA runtime to the container to use NVENC."
 
-    return [
+    encoders = [
         _cpu(names),
         _hardware(run, names, "qsv", "Intel QuickSync", device,
                   "" if device else "No Intel graphics device found. Add /dev/dri to the container to use QuickSync."),
@@ -155,6 +188,9 @@ def detect(run=subprocess.run, dri_path: Path = Path("/dev/dri"), nvidia_path: P
         _hardware(run, names, "vaapi", "Graphics chip (VAAPI)", device,
                   "" if device else "No Intel or AMD graphics device found. Add /dev/dri to the container to use hardware encoding."),
     ]
+    for encoder in encoders:
+        _check_ten_bit(run, encoder, device if encoder.id in ("qsv", "vaapi") else None)
+    return encoders
 
 
 def av1_note(encoders: list[Encoder]) -> str:

@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, fields
 
 SPEEDS = ("veryfast", "fast", "medium", "slow", "veryslow")
 QUALITIES = ("smallest", "smaller", "balanced", "better", "best")
+QUALITY_MIN, QUALITY_MAX = 14, 36
 BOOSTS = {"off": 0, "auto": 0, "low": 3, "medium": 6, "high": 9}  # extra loudness in dB ("auto" measures first)
 # subtitles from Zilcho Subs: not at all, after converting, or before (packed inside)
 SUBS = ("off", "now", "first")
@@ -25,8 +26,16 @@ class ConvertOptions:
     rename: bool = False      # give the new video a descriptive name afterwards
     unmonitor: bool = False   # stop Sonarr/Radarr monitoring it
     subs: str = "off"         # ask Zilcho Subs for missing subtitles
+    quality_value: int | None = None  # exact encoder value; None uses the saved preset
+    output_bit_depth: int | None = None  # None keeps the source-based selection
 
     def __post_init__(self):
+        if self.output_bit_depth is not None and (type(self.output_bit_depth) is not int
+                                                  or self.output_bit_depth not in (8, 10)):
+            raise ValueError("Choose 8-bit, 10-bit, or Match Source.")
+        value = self.quality_value
+        if value is not None and (type(value) is not int or not QUALITY_MIN <= value <= QUALITY_MAX):
+            raise ValueError(f"encoder quality must be between {QUALITY_MIN} and {QUALITY_MAX}")
         for name, allowed in (("speed", SPEEDS), ("quality", QUALITIES), ("boost", tuple(BOOSTS)),
                               ("subs", SUBS)):
             value = getattr(self, name)

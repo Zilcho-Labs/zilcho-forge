@@ -37,7 +37,7 @@ def test_non_empty_folder_is_not_ready_and_nothing_is_registered(tmp_path, sampl
     a, keep = _foreign_api(tmp_path, samples)
     r = a.client.get("/api/review").json()
     assert r["ready"] is False and r["warning"] == FOREIGN_WARNING and r["items"] == []
-    assert r["untracked_files"] == 2 and "were not put there by Forge" in r["untracked_note"]
+    assert r["untracked_files"] == 2 and "no active review entry for 2 files" in r["untracked_note"]
     assert not (keep / MARKER_NAME).exists() and a.db.get_meta(MARKER_META) is None
     assert a.db.review_items() == []
     # nothing in there can be deleted or restored through the app: they are not items

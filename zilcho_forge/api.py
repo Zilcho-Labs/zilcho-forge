@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -18,12 +19,13 @@ from .accounts import ADMINS_ONLY
 from .arr import APPS, ArrError
 from .compare import CompareError
 from .estimate import Estimator
+from .ffmpeg_cmd import quality_controls
 from .notify import NotifyError
 from .hardware import av1_note
 from .sysinfo import recommend
 from .jobqueue import JobOptions
 from .langs import norm_lang
-from .options import SPEEDS, ConvertOptions
+from .options import QUALITY_MAX, QUALITY_MIN, SPEEDS, ConvertOptions
 from .review import RedoError, review_status
 from .samples import SampleError
 from .savings import QUALITY_FACTORS, savings_for_folder
@@ -66,6 +68,8 @@ class QueueRequest(BaseModel):
     priority: int = Field(default=0, ge=-1000, le=1000)
     speed: str | None = None
     quality: str | None = None
+    quality_value: int | None = Field(default=None, strict=True, ge=QUALITY_MIN, le=QUALITY_MAX)
+    output_bit_depth: Literal[8, 10] | None = None
     audio_langs: list[str] | None = None
     sub_langs: list[str] | None = None
     pack_subtitles: StrictBool = False
@@ -97,6 +101,7 @@ class RecipientRequest(BaseModel):
 class PreviewRequest(BaseModel):
     paths: list[str]
     codec: str
+    output_bit_depth: Literal[8, 10] | None = None
 
 
 class PreferencesRequest(BaseModel):
@@ -202,6 +207,12 @@ class ReviewRedoRequest(BaseModel):
     speed: str
     codec: str
     encoder: str
+    quality_value: int | None = Field(default=None, strict=True, ge=QUALITY_MIN, le=QUALITY_MAX)
+    output_bit_depth: Literal[8, 10] | None = None
+
+
+class ReviewTestRequest(ReviewRedoRequest):
+    index: int = Field(ge=0)
 
 
 class ResetMarkerRequest(BaseModel):
@@ -358,6 +369,7 @@ def build_router(state) -> APIRouter:
         return {
             "ready": ready,
             "encoders": [asdict(e) for e in encoders],
+            "quality_controls": quality_controls(),
             "av1_note": av1_note(encoders) if ready else "",
             "system": system,
             "recommendation": recommend(encoders, system) if system else None,
@@ -921,7 +933,7 @@ def build_router(state) -> APIRouter:
         codec = _codec(req.codec, _QUEUE_CODECS)
         examples, renamed, unchanged = [], 0, 0
         for r in selected_rows(selection(req.paths)).values():
-            if r.video_codec == "unknown" or (codec != "copy" and r.video_codec == codec):
+            if not needs_conversion(r, codec, req.output_bit_depth):
                 continue
             old = Path(r.path)
             stem = naming.new_stem(old.stem, r.width, r.height,
@@ -937,7 +949,8 @@ def build_router(state) -> APIRouter:
 
     def check_speed(options: ConvertOptions, encoder_id: str, codec: str) -> ConvertOptions:
         if codec == "copy":  # the picture is not re-made
-            return replace(options, speed="medium", quality="balanced")
+            return replace(options, speed="medium", quality="balanced", quality_value=None,
+                           output_bit_depth=None)
         if options.speed == "medium":
             return options
         hw = state.hardware
@@ -950,6 +963,19 @@ def build_router(state) -> APIRouter:
             return replace(options, speed="medium")
         raise HTTPException(400, "That speed is not available here. Choose another speed.")
 
+    def check_depth(options: ConvertOptions, encoder_id: str, codec: str) -> None:
+        if options.output_bit_depth != 10 or codec == "copy":
+            return
+        hw = state.hardware
+        if not hw.ready:
+            raise HTTPException(409, "Forge is still checking 10-bit encoder support. Try again shortly.")
+        if not any(e.id == encoder_id and codec in e.ten_bit_codecs for e in hw.encoders):
+            raise HTTPException(400, "The selected encoder and format did not pass Forge’s 10-bit test.")
+
+    def needs_conversion(row: FileRow, codec: str, depth: int | None) -> bool:
+        return row.video_codec != "unknown" and (codec == "copy" or row.video_codec != codec
+                                                 or depth is not None and row.bit_depth != depth)
+
     def checked_request(req: QueueRequest) -> tuple[str, list[Path], str, ConvertOptions]:
         """The format, paths, converter and choices of a conversion or sample, all allowed."""
         if req.delete_original:
@@ -957,10 +983,11 @@ def build_router(state) -> APIRouter:
         codec = _codec(req.codec, _QUEUE_CODECS)
         resolved = selection(req.paths)
         options = _options(**req.model_dump(
-            include={"speed", "quality", "audio_langs", "sub_langs", "pack_subtitles",
+            include={"speed", "quality", "quality_value", "output_bit_depth", "audio_langs", "sub_langs", "pack_subtitles",
                      "move_subtitles", "level_audio", "boost", "rename", "unmonitor", "subs"}))
         encoder_id = (req.encoder or "").strip().lower()
         check_encoder(encoder_id, codec)
+        check_depth(options, encoder_id, codec)
         options = check_speed(options, encoder_id, codec)
         return codec, resolved, encoder_id, options
 
@@ -979,8 +1006,7 @@ def build_router(state) -> APIRouter:
 
         rows = selected_rows(resolved)
         todo = [r for r in rows.values()
-                if r.video_codec != "unknown" and (codec == "copy" or r.video_codec != codec)
-                and inside_library(r.path)]
+                if needs_conversion(r, codec, options.output_bit_depth) and inside_library(r.path)]
         try:
             ids = state.queue.enqueue(
                 [Path(r.path) for r in todo],
@@ -1053,18 +1079,22 @@ def build_router(state) -> APIRouter:
                     "codec": job.codec if job and job.codec in _TARGETS else "hevc",
                     "encoder": job.encoder_id if job and job.codec in _TARGETS else "cpu",
                     "quality": job.options.quality if job else "balanced",
+                    "quality_value": job.options.quality_value if job else None,
+                    "output_bit_depth": job.options.output_bit_depth if job else None,
                     "speed": job.options.speed if job else "medium",
                 },
             })
+        untracked = data["untracked_files"]
+        noun = "file" if untracked == 1 else "files"
         return {"configured": settings.review_dir is not None,
                 "ready": bool(settings.review_ready) and data["ready"],
                 "warning": settings.review_warning or data["warning"],
                 "dir": settings.review_dir.as_posix() if settings.review_dir else None,
                 "items": items, "count": data["count"], "bytes_waiting": data["bytes_waiting"],
-                "untracked_files": data["untracked_files"],
+                "untracked_files": untracked,
                 "untracked_note": (
-                    f"{data['untracked_files']} files in the waiting folder were not put there "
-                    "by Forge, so Forge will not touch them." if data["untracked_files"] else "")}
+                    f"Forge has no active review entry for {untracked} {noun} in the waiting folder. "
+                    "Those files are left in place." if untracked else "")}
 
     @router.post("/review/reset-marker")
     def review_reset_marker(req: ResetMarkerRequest | None = None) -> dict:
@@ -1252,12 +1282,31 @@ def build_router(state) -> APIRouter:
             raise review_error(res)
         return {"id": item_id, "locked": req.locked}
 
-    @router.post("/review/{item_id}/redo")
-    def review_redo(item_id: int, req: ReviewRedoRequest, request: Request) -> dict:
+    def checked_review_video(req: ReviewRedoRequest) -> JobOptions:
         codec = _codec(req.codec, _TARGETS)
         encoder_id = req.encoder.strip().lower()
         check_encoder(encoder_id, codec)
-        video = check_speed(_options(speed=req.speed, quality=req.quality), encoder_id, codec)
+        video = check_speed(_options(speed=req.speed, quality=req.quality,
+                                     quality_value=req.quality_value,
+                                     output_bit_depth=req.output_bit_depth), encoder_id, codec)
+        check_depth(video, encoder_id, codec)
+        return JobOptions(codec, encoder_id, _device_for(encoder_id), video)
+
+    @router.post("/review/{item_id}/test-encode")
+    def review_test(item_id: int, req: ReviewTestRequest) -> dict:
+        video = checked_review_video(req)
+        preview_id = comparing(lambda: state.compare.preview(item_id, req.index, video.codec,
+                                                              video.encoder_id, video.device,
+                                                              video.convert, state.settings.threads))
+        return {"id": preview_id, "index": req.index}
+
+    @router.get("/review/{item_id}/test-encode")
+    def review_test_state(item_id: int) -> dict:
+        return comparing(lambda: state.compare.preview_state(item_id))
+
+    @router.post("/review/{item_id}/redo")
+    def review_redo(item_id: int, req: ReviewRedoRequest, request: Request) -> dict:
+        video = checked_review_video(req)
 
         def enqueue(item):
             previous = state.db.job(item.job_id) if item.job_id is not None else None
@@ -1267,11 +1316,13 @@ def build_router(state) -> APIRouter:
                 if keep is not None:
                     keep = tuple(dict.fromkeys((*keep, *state.subs.languages())))
                 stored = replace(stored, pack_subtitles=True, sub_langs=keep)
-            options = replace(stored, quality=video.quality, speed=video.speed,
+            options = replace(stored, quality=video.convert.quality, speed=video.convert.speed,
+                              quality_value=video.convert.quality_value,
+                              output_bit_depth=video.convert.output_bit_depth,
                               rename=False, unmonitor=False, move_subtitles=False, subs="off")
             user = request.state.user
             return state.queue.enqueue_redo(
-                item, JobOptions(codec, encoder_id, _device_for(encoder_id), options),
+                item, replace(video, convert=options),
                 user.id, user.name)
 
         try:

@@ -40,6 +40,8 @@ NOT_OURS = ("The video in your library is not the one Forge made (it may have be
 HELD_CHANGED = "The held copy changed size since it was moved, so it was not touched."
 NOT_MISSING = "Only a video marked Missing can be removed from the list."
 BACK_AGAIN = "The old video is back in the waiting folder, so it stays in the list."
+DELETE_REAPPEARED = ("A file with the original’s name and size was found after deletion. "
+                     "Forge locked it for review. Compare it, then unlock it to retry deletion.")
 REMOVED = "Removed from the list. No files were touched."
 ORPHAN_NOTE = "found in the waiting folder"
 MARKER_NAME = ".forge-waiting-folder"
@@ -277,9 +279,8 @@ def _norm(path) -> str:
     return os.path.normcase(os.path.realpath(path))
 
 
-def count_untracked(db: Database, review: Path, use_cache: bool = False) -> int:
-    """Read-only: files in the waiting folder that no waiting/missing item points to. Forge
-    never deletes, restores or registers these. Cached with the readiness check."""
+def _untracked_paths(db: Database, review: Path, use_cache: bool = False) -> frozenset[Path]:
+    """Files in the waiting folder without an active review entry."""
     key = ("untracked", str(review), id(db))
     if use_cache and STATUS_TTL > 0:
         with _CACHE_LOCK:
@@ -288,12 +289,16 @@ def count_untracked(db: Database, review: Path, use_cache: bool = False) -> int:
             return hit[1]
     known = {_norm(p) for i in db.review_items() if i.status in ("waiting", "missing")
              for p in (i.held_path, *(c["held"] for c in i.sidecars))}
-    n = sum(1 for f in _other_files(review)
-            if not os.path.islink(f) and _norm(f) not in known)
+    paths = frozenset(f for f in _other_files(review)
+                      if not os.path.islink(f) and _norm(f) not in known)
     if use_cache:
         with _CACHE_LOCK:
-            _CACHE[key] = (time.monotonic(), n)
-    return n
+            _CACHE[key] = (time.monotonic(), paths)
+    return paths
+
+
+def count_untracked(db: Database, review: Path, use_cache: bool = False) -> int:
+    return len(_untracked_paths(db, review, use_cache))
 
 
 def _size(path) -> int | None:
@@ -520,6 +525,36 @@ class ReviewService:
                 and _size(held) == item.original_size)
 
     # ---- listing ---------------------------------------------------------
+    def _reopen_reappeared(self, rows: list[ReviewRow], paths: frozenset[Path],
+                           marker_id: str) -> set[Path]:
+        if not paths or not marker_id:
+            return set()
+        # Only the latest record for this path can reclaim it.
+        latest = {Path(row.held_path): row for row in rows}
+        candidates = [(p, latest[p]) for p in paths if p in latest
+                      and latest[p].status == "deleted" and latest[p].marker_id == marker_id]
+        if not candidates or self._status()[0] != "ready":
+            return set()
+        reopened = set()
+        for path, row in candidates:
+            with _item_lock(row.id):
+                item = self._db.review_item(row.id)
+                if (item != row or not item.final_path
+                        or item.marker_id != self._db.get_meta(MARKER_META)
+                        or not self._in_library(Path(item.final_path).parent)
+                        or self._db.review_item_by_held(path) is not None):
+                    continue
+                active = self._db.active_job_paths()
+                if any(Path(p).as_posix() in active for p in (item.source_path, item.final_path)):
+                    continue
+                if self._held_state(item) == "ok" and self._held_present(item):
+                    self._db.update_review_item(item.id, status="waiting", locked=1,
+                                                note=DELETE_REAPPEARED)
+                    reopened.add(path)
+        if reopened:
+            invalidate_status_cache()
+        return reopened
+
     def list_items(self) -> dict:
         """Waiting items (and ones whose old video vanished) with presence flags and totals.
 
@@ -534,7 +569,13 @@ class ReviewService:
         items = []
         redos = self._db.active_review_redos()
         current_id = self._db.get_meta(MARKER_META) or ""
-        for row in self._db.review_items():
+        rows = self._db.review_items()
+        untracked = (_untracked_paths(self._db, review, use_cache=True)
+                     if state in ("ready", "marker", "foreign") else frozenset())
+        if mounted and (reopened := self._reopen_reappeared(rows, untracked, current_id)):
+            untracked -= reopened
+            rows = self._db.review_items()
+        for row in rows:
             if row.status not in ("waiting", "missing"):
                 continue
             present = False
@@ -565,8 +606,7 @@ class ReviewService:
         return {"items": items, "count": self._db.count_review("waiting"),
                 "bytes_waiting": self._db.sum_review_bytes("waiting"),
                 "ready": available, "warning": "" if available else warning,
-                "untracked_files": (count_untracked(self._db, review, use_cache=True)
-                                    if state in ("ready", "marker", "foreign") else 0)}
+                "untracked_files": len(untracked)}
 
     # ---- delete ----------------------------------------------------------
     def delete(self, item_id: int, force: bool = False) -> ReviewResult:
@@ -588,6 +628,12 @@ class ReviewService:
             except OSError as e:
                 return ReviewResult(False, "The old video could not be deleted "
                                            f"({e.strerror or 'error'}).", "blocked")
+            if os.path.lexists(held):
+                note = (DELETE_REAPPEARED if self._held_present(item)
+                        else "A file remained at the original’s path after deletion. Forge locked it for review.")
+                self._db.update_review_item(item.id, locked=1, note=note)
+                invalidate_status_cache()
+                return ReviewResult(False, note, "blocked")
             prune_empty_dirs(held.parent, self._review)
             left, note = self._delete_sidecars(item)
             self._db.update_review_item(item.id, status="deleted", note=note, sidecars=left)

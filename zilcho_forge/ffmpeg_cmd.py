@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Literal
 
 from .audio import format_db
-from .hardware import hw_filter, hw_init_args
-from .options import BOOSTS, ConvertOptions
+from .hardware import hw_filter, hw_init_args, pixel_format_args
+from .options import BOOSTS, QUALITY_MAX, QUALITY_MIN, ConvertOptions
 from .probe import FORGE_TAG
 from .tracks import SUBTITLE_TAIL_S, TrackPlan
 
@@ -37,6 +37,7 @@ _ENCODERS = {"cpu": _CPU, "qsv": _QSV, "nvenc": _NVENC, "vaapi": _VAAPI}
 # Added to the CRF / global_quality / cq / qp numbers above; lower means better and bigger.
 _QUALITY_OFFSET = {"smallest": 4, "smaller": 2, "balanced": 0, "better": -2, "best": -4}
 _QUALITY_FLAGS = ("-crf", "-global_quality", "-cq", "-qp")
+_QUALITY_LABELS = dict(zip(_QUALITY_FLAGS, ("CRF", "Global Quality", "CQ", "QP")))
 _SVT_PRESET = {"veryfast": "10", "fast": "8", "medium": "6", "slow": "4", "veryslow": "2"}
 _NVENC_PRESET = {"veryfast": "p1", "fast": "p3", "medium": "p5", "slow": "p6", "veryslow": "p7"}
 _COLOUR_FLAGS = {
@@ -46,11 +47,27 @@ _COLOUR_FLAGS = {
 }
 
 
+def quality_controls() -> dict:
+    """UI controls derived from the same defaults used to build the command."""
+    controls = {}
+    for encoder, codecs in _ENCODERS.items():
+        controls[encoder] = {}
+        for codec, args in codecs.items():
+            index = next(i for i, arg in enumerate(args) if arg in _QUALITY_FLAGS)
+            default = int(args[index + 1])
+            controls[encoder][codec] = {
+                "min": QUALITY_MIN, "max": QUALITY_MAX, "metric": _QUALITY_LABELS[args[index]],
+                "presets": {k: default + offset for k, offset in _QUALITY_OFFSET.items()},
+            }
+    return controls
+
+
 def _video_args(codec: str, encoder_id: str, options: ConvertOptions) -> list[str]:
     """The encoder arguments for this codec with the chosen quality and speed applied."""
     args = list(_ENCODERS[encoder_id][codec])
     i = next(i for i, a in enumerate(args) if a in _QUALITY_FLAGS) + 1
-    args[i] = str(int(args[i]) + _QUALITY_OFFSET[options.quality])
+    value = options.quality_value
+    args[i] = str(value if value is not None else int(args[i]) + _QUALITY_OFFSET[options.quality])
     speed = options.speed
     if encoder_id == "cpu":
         args[args.index("-preset") + 1] = _SVT_PRESET[speed] if codec == "av1" else speed
@@ -164,6 +181,7 @@ def build_command(
     start: float | None = None,
     seconds: float | None = None,
     metadata_source: Path | None = None,
+    picture_only: bool = False,
 ) -> list[str]:
     """With no `plan` keep video, audio, subtitles and attachments. Embedded cover images
     are excluded from video conversion. `subtitle_codecs` names
@@ -179,7 +197,8 @@ def build_command(
         raise ValueError(f"codec {codec!r} is not offered by encoder {encoder_id!r}")
     if subtitle_mode not in ("copy", "srt"):
         raise ValueError(f"unknown subtitle mode: {subtitle_mode}")
-    ten = bit_depth == 10
+    output_depth = options.output_bit_depth or bit_depth
+    ten = output_depth == 10
     if ten and codec == "h264" and encoder_id != "cpu":
         raise ValueError("This graphics chip cannot make 10-bit H.264. Choose H.265.")
     packed = plan.packed if plan else []
@@ -190,7 +209,7 @@ def build_command(
     if codec != "copy":
         cmd += hw_init_args(encoder_id, device)
     cmd += ["-threads", str(threads)]  # caps the decoder
-    hw_read = hw_read and codec != "copy" and encoder_id in _CHIP_READERS
+    hw_read = hw_read and codec != "copy" and encoder_id in _CHIP_READERS and output_depth == bit_depth
     if hw_read:  # the device is the "va" one set up above; frames stay on the chip
         cmd += ["-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi",
                 "-extra_hw_frames", "32"]
@@ -205,8 +224,11 @@ def build_command(
                 "-t", f"{duration_s + SUBTITLE_TAIL_S:.3f}", "-i", str(car.path)]
     if metadata_source is not None:
         cmd += ["-i", str(metadata_source)]
-    cmd += _map_args(plan) if plan else ["-map", "0:V", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?"]
-    if start is not None:  # fonts and the like would be counted in every sample
+    if picture_only:
+        cmd += ["-map", "0:V:0"]
+    else:
+        cmd += _map_args(plan) if plan else ["-map", "0:V", "-map", "0:a?", "-map", "0:s?", "-map", "0:t?"]
+    if start is not None and not picture_only:  # fonts and the like would be counted in every sample
         cmd += ["-map", "-0:t?"]
     cmd += ["-map_metadata", str(len(packed) + 1) if metadata_source is not None else "0"]
     for key, value in (tags or {}).items():
@@ -216,7 +238,7 @@ def build_command(
     if codec == "copy":
         cmd += ["-c:v", "copy"]
     else:
-        vf = hw_filter(encoder_id, bit_depth)
+        vf = hw_filter(encoder_id, output_depth)
         if hw_read:  # already on the chip: QuickSync only needs them handed over
             vf = "hwmap=derive_device=qsv,format=qsv" if encoder_id == "qsv" else None
         if vf:
@@ -226,16 +248,8 @@ def build_command(
             i = cmd.index("-x265-params")
             frames = 3 if threads >= 8 else min(threads, 2)
             cmd[i + 1] += f":pools={threads}:frame-threads={frames}"
-        if ten:
-            if encoder_id == "cpu":
-                cmd += ["-pix_fmt", "yuv420p10le"]
-                if codec == "h264":
-                    cmd += ["-profile:v", "high10"]
-            else:
-                if encoder_id == "nvenc":
-                    cmd += ["-pix_fmt", "p010le"]
-                if codec == "hevc":
-                    cmd += ["-profile:v", "main10"]
+        if ten or options.output_bit_depth is not None:
+            cmd += pixel_format_args(encoder_id, codec, output_depth)
         if encoder_id == "cpu" and codec == "av1":
             cmd += ["-svtav1-params", f"lp={threads}"]
         for key, flag in _COLOUR_FLAGS.items():

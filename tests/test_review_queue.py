@@ -334,8 +334,8 @@ def test_get_review_lists_items(api):
                   "status": "waiting", "note": "", "held_present": True, "new_present": True,
                   "linked": False, "quality": None, "quality_note": "", "audio_note": "",
                   "repair_note": "", "locked": False, "redo_status": "",
-                  "redo_settings": {"codec": "hevc", "encoder": "cpu", "quality": "balanced",
-                                    "speed": "medium"}}
+                  "redo_settings": {"codec": "hevc", "encoder": "cpu", "quality": "balanced", "quality_value": None,
+                                    "speed": "medium", "output_bit_depth": None}}
     assert r["count"] == 1 and r["bytes_waiting"] == row.original_size
 
 

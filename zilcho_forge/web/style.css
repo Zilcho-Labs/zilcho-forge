@@ -380,6 +380,7 @@ select option:disabled { color: var(--muted); }
 .rv-name { font-weight: 600; overflow-wrap: anywhere; }
 .rv-sizes { font-size: 0.9rem; color: var(--muted); }
 .rv-sizes strong { color: var(--green); }
+.rv-sizes.no-savings strong { color: var(--red); font-size: 1.1rem; font-weight: 750; }
 .rv-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 0.82rem; color: var(--muted); }
 .rv-msg { font-size: 0.85rem; color: var(--yellow); overflow-wrap: anywhere; }
 .rv-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }

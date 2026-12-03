@@ -4,6 +4,13 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.1.5 (December 3, 2026)
+
+- Convert and Redo show exact encoder quality values from 14 to 36. Choose Match Source, 8-bit, or 10-bit where available. Forge checks the requested bit depth and protects HDR sources from forced 8-bit output.
+- Compare can encode a 10-second test from the held original and compare it with the current library copy. If you prefer the test, queue a full redo using the tested settings.
+- Waiting to Delete uses larger red text for conversions that saved no space and shows how much larger the new video is.
+- A matching original that reappears after deletion returns to Waiting to Delete as a locked item so you can compare and retry safely.
+
 ## 1.1.4 (December 2, 2026)
 
 - Redo a conversion from its held original in Waiting to Delete or Compare. Choose picture quality, video format, encoder, and supported speeds. The current library copy stays available until the redo passes verification.

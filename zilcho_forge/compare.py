@@ -4,10 +4,15 @@ Everything made here is a temporary copy under the temp folder. The two videos a
 """
 import logging
 import shutil
+import tempfile
 import threading
+import time
+import uuid
 from pathlib import Path
 
 from . import quality
+from .convert import _colour_tags, check_output_depth
+from .ffmpeg_cmd import build_command
 from .probe import ProbeError, probe
 from .runner import run_ffmpeg
 
@@ -32,6 +37,7 @@ class Comparer:
         self._review = review
         self._lock = threading.RLock()  # one piece of work at a time
         self._open: dict[int, dict] = {}
+        self._previewing = False
 
     def wipe(self) -> None:
         """Remove every temporary copy (at start-up)."""
@@ -89,16 +95,95 @@ class Comparer:
 
     def path(self, item_id: int, index: int, side: str, kind: str) -> Path:
         """A still picture (made when first asked for) or a clip made earlier."""
-        if side not in SIDES or kind not in KINDS:
+        if side not in (*SIDES, "test") or kind not in KINDS:
             raise CompareError("That picture is not available.")
         with self._lock:
             session = self._session(item_id, index)
             out = self._root / str(int(item_id)) / f"{index}-{side}.{kind}"
+            if side == "test" and (session.get("test_index") != index or not out.is_file()):
+                raise CompareError("Make a test encode for this moment first.")
             if not out.is_file():
                 if kind != "png":
                     raise CompareError("Make the clip first.")
                 self._make(session, index, side, out)
             return out
+
+    def preview(self, item_id: int, index: int, codec, encoder, device, options, threads) -> str:
+        """Start one picture-only test from the held original."""
+        with self._lock:
+            session = self._session(item_id, index)
+            if self._previewing:
+                raise CompareError("Another test encode is running. Try again when it finishes.")
+            self._root.mkdir(parents=True, exist_ok=True)
+            self._previewing = True
+            preview_id = uuid.uuid4().hex
+            session["preview"] = {"id": preview_id, "status": "running"}
+            threading.Thread(target=self._encode_preview,
+                             args=(item_id, index, session, codec, encoder, device, options, threads),
+                             name="forge-review-test", daemon=True).start()
+            return preview_id
+
+    def preview_state(self, item_id: int) -> dict:
+        with self._lock:
+            session = self._open.get(item_id)
+            if session is None or "preview" not in session:
+                raise CompareError("Make a test encode for this moment first.")
+            return session["preview"].copy()
+
+    def _encode_preview(self, item_id, index, session, codec, encoder, device, options, threads):
+        try:
+            original, current = session["files"]
+            start = session["moments"][index]
+            cancelled = lambda: self._open.get(item_id) is not session
+            with tempfile.TemporaryDirectory(prefix="test-", dir=self._root) as tmp:
+                work = Path(tmp)
+                encoded = work / "encoded.mkv"
+                info = probe(original)
+                try:
+                    check_output_depth(info, codec, options)
+                except ValueError as e:
+                    raise CompareError(str(e)) from None
+                cmd = build_command(original, encoded, codec, encoder, threads, device,
+                                    bit_depth=info.bit_depth, options=options,
+                                    colour=_colour_tags(original) if info.hdr else None,
+                                    start=start, seconds=CLIP_S, picture_only=True)
+                began = time.monotonic()
+                result = run_ffmpeg(cmd, CLIP_S, should_cancel=cancelled, timeout=180)
+                elapsed = time.monotonic() - began
+                if result.returncode or result.cancelled or result.timed_out:
+                    log.info("compare test encode: %s", result.stderr[-400:])
+                    raise CompareError("The test encode could not finish with those settings.")
+                if options.output_bit_depth is not None and probe(encoded).bit_depth != options.output_bit_depth:
+                    raise CompareError(f"The test encoder did not produce {options.output_bit_depth}-bit video.")
+                skip = skip_frames(session["offsets"], index, original, current, start, "original",
+                                   cancelled)
+                copies = [work / f"{index}-test.{kind}" for kind in KINDS]
+                for copy in copies:
+                    make_copy(encoded, 0, skip, info.hdr or info.dolby_vision, copy, cancelled)
+                with self._lock:
+                    if cancelled() or self._session(item_id, index) is not session:
+                        raise CompareError("Open the comparison again.")
+                    folder = self._root / str(item_id)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    for copy in copies:
+                        copy.replace(folder / copy.name)
+                    old_index = session.get("test_index")
+                    if old_index is not None and old_index != index:
+                        for kind in KINDS:
+                            (folder / f"{old_index}-test.{kind}").unlink(missing_ok=True)
+                    session["test_index"] = index
+                    session["preview"].update(status="ready", seconds=round(elapsed, 1),
+                                              bytes=encoded.stat().st_size)
+        except CompareError as e:
+            with self._lock:
+                session["preview"].update(status="failed", reason=str(e))
+        except Exception as e:
+            log.warning("compare test encode could not be prepared: %s", e)
+            with self._lock:
+                session["preview"].update(status="failed", reason="The test encode could not be prepared.")
+        finally:
+            with self._lock:
+                self._previewing = False
 
     def clip(self, item_id: int, index: int) -> None:
         with self._lock:

@@ -37,7 +37,8 @@ def record(db: Database, source: FileRow | None, options: ConvertOptions, codec:
            encoder_id: str, new_size: int, kind: str, job_id: int | None = None) -> None:
     """Remember what one conversion or sample produced. Never raises."""
     try:
-        if source is None or codec == "copy" or new_size <= 0:
+        if (source is None or codec == "copy" or new_size <= 0
+                or options.quality_value is not None or options.output_bit_depth is not None):
             return
         bits = density(source)
         if bits is None or _family(source.video_codec) == codec:

@@ -265,7 +265,8 @@ def test_sliders_have_step_marks_and_stay_stepped():
     html = (WEB / "index.html").read_text(encoding="utf-8")
     for name in ("speed", "quality"):
         assert ids[f"{name}-ticks"][1]["aria-hidden"] == "true"
-        assert f'id="{name}-range" min="0" max="4" step="1"' in html
+    assert 'id="speed-range" min="0" max="4" step="1"' in html
+    assert 'id="quality-range" min="14" max="36" step="1"' in html
     for word in ("Faster", "Slower", "Smaller file", "Better picture"):
         assert f"<span>{word}</span>" in html
 

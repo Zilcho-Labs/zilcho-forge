@@ -31,7 +31,7 @@ def test_health_returns_name_and_version(tmp_path):
     app = create_app(Settings(config_dir=tmp_path, temp_dir=tmp_path, library_roots=[]))
     r = TestClient(app).get("/api/health")
     assert r.status_code == 200
-    assert r.json() == {"name": "Zilcho Forge Media", "version": "1.1.4"}
+    assert r.json() == {"name": "Zilcho Forge Media", "version": "1.1.5"}
 
 
 @pytest.mark.parametrize("name", ["MAX_JOBS", "THREADS"])

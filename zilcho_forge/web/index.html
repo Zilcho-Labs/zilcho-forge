@@ -123,12 +123,20 @@
       <div class="field" id="quality-field">
         <label for="quality-range">Quality</label>
         <div class="slider" id="quality-slider">
-          <input type="range" id="quality-range" min="0" max="4" step="1" value="2" aria-describedby="quality-hint">
+          <input type="range" id="quality-range" min="14" max="36" step="1" value="22" aria-describedby="quality-hint">
           <div class="ticks" id="quality-ticks" aria-hidden="true"></div>
-          <div class="slider-ends" aria-hidden="true"><span>Smaller file</span><span>Better picture</span></div>
+          <div class="slider-ends" aria-hidden="true"><span>Better picture</span><span>Smaller file</span></div>
         </div>
-        <output class="range-value" id="quality-value" for="quality-range">Balanced (recommended)</output>
-        <p class="field-note" id="quality-hint">Left makes smaller files. Right keeps more of the picture.</p>
+        <output class="range-value" id="quality-value" for="quality-range">22</output>
+        <p class="field-note" id="quality-hint">Lower numbers usually give better picture quality and larger files.</p>
+      </div>
+
+      <div class="field" id="depth-field">
+        <label for="output-depth">Output Bit Depth</label>
+        <select id="output-depth" aria-describedby="depth-hint">
+          <option value="">Match Source</option><option value="8">8-bit</option><option value="10">10-bit</option>
+        </select>
+        <p class="field-note" id="depth-hint">10-bit availability depends on the encoder. HDR originals require Match Source or 10-bit.</p>
       </div>
 
       <div class="field" id="subs-field" hidden>
@@ -810,23 +818,29 @@
   <div class="compare-stage" id="compare-stage" hidden>
     <div class="compare-pane compare-pane-new">
       <img id="compare-new" alt="The new video at this moment" draggable="false">
-      <span class="compare-tag right">New</span>
+      <span class="compare-tag right" id="compare-right-label">Current encode</span>
     </div>
     <div class="compare-pane compare-pane-orig">
       <img id="compare-original" alt="The original video at this moment" draggable="false">
-      <span class="compare-tag left">Original</span>
+      <span class="compare-tag left" id="compare-left-label">Original</span>
     </div>
     <span class="compare-line" id="compare-line" aria-hidden="true"><span class="compare-handle">‹ ›</span></span>
     <input type="range" class="compare-overlay-slider" id="compare-slider" min="0" max="100" value="50" aria-label="Drag across the picture to compare: original on the left, new on the right">
   </div>
   <div class="conn-actions"><button type="button" class="btn btn-small" id="compare-clip">Make 10-Second Clips</button></div>
   <div class="compare-clips" id="compare-clips" hidden>
-    <figure><video id="clip-original" controls playsinline muted preload="auto"></video><figcaption>Original</figcaption></figure>
-    <figure><video id="clip-new" controls playsinline muted preload="auto"></video><figcaption>New</figcaption></figure>
+    <figure><video id="clip-original" controls playsinline muted preload="auto"></video><figcaption id="compare-left-clip-label">Original</figcaption></figure>
+    <figure><video id="clip-new" controls playsinline muted preload="auto"></video><figcaption id="compare-right-clip-label">Current encode</figcaption></figure>
     <button type="button" class="btn btn-small" id="clip-both">Play Both</button>
   </div>
+  <div class="conn-actions" id="compare-pairs" role="group" aria-label="Videos to compare" hidden>
+    <button type="button" class="btn btn-small" id="compare-original-pair" aria-pressed="true">Original vs Current</button>
+    <button type="button" class="btn btn-small" id="compare-test-pair" aria-pressed="false">Current vs Test</button>
+  </div>
+  <p class="field-note" id="compare-test-result" hidden></p>
   <div class="dialog-actions">
-    <button type="button" class="btn" id="compare-redo" data-admin>Redo from Original</button>
+    <button type="button" class="btn" id="compare-redo" data-admin>Redo Settings</button>
+    <button type="button" class="btn btn-primary" id="compare-use-test" data-admin hidden>Queue Redo with Tested Settings</button>
     <button type="button" class="btn btn-ghost" id="compare-close">Close</button>
   </div>
 </dialog>
@@ -839,14 +853,20 @@
     <label class="field">Video format <select id="review-redo-codec"></select></label>
     <label class="field">Encoder <select id="review-redo-encoder"></select></label>
     <label class="field" id="review-redo-speed-field">Speed <select id="review-redo-speed"></select></label>
+    <label class="field">Output Bit Depth
+      <select id="review-redo-depth">
+        <option value="">Match Source</option><option value="8">8-bit</option><option value="10">10-bit</option>
+      </select>
+    </label>
     <div class="field">
       <label for="review-redo-quality">Picture quality <output id="review-redo-value" for="review-redo-quality"></output></label>
-      <input id="review-redo-quality" type="range" min="0" max="4" step="1" value="2" aria-describedby="review-redo-hint">
-      <p class="field-note" id="review-redo-hint">Higher quality usually makes a larger file.</p>
+      <input id="review-redo-quality" type="range" min="14" max="36" step="1" value="22" aria-describedby="review-redo-hint">
+      <p class="field-note" id="review-redo-hint">Lower numbers usually give better picture quality and larger files.</p>
     </div>
     <p class="field-note" id="review-redo-error" role="alert" hidden></p>
     <div class="dialog-actions">
       <button type="button" class="btn btn-ghost" id="review-redo-cancel">Cancel</button>
+      <button type="submit" class="btn" id="review-redo-test" hidden>Test 10 Seconds</button>
       <button type="submit" class="btn btn-primary" id="review-redo-submit">Queue Redo</button>
     </div>
   </form>

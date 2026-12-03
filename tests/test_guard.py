@@ -101,6 +101,8 @@ POST /api/review/restore
 POST /api/review/{item_id}/dismiss
 POST /api/review/{item_id}/lock
 POST /api/review/{item_id}/redo
+POST /api/review/{item_id}/test-encode
+GET /api/review/{item_id}/test-encode
 POST /api/review/{item_id}/delete
 POST /api/review/{item_id}/restore
 GET /api/notifications

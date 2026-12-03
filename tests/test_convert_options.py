@@ -124,6 +124,23 @@ def test_speed_and_quality_reach_the_command(env):
     assert seen[seen.index("-crf") + 1] == "26" and seen[seen.index("-preset") + 1] == "veryfast"
 
 
+def test_explicit_bit_depth_is_verified_in_real_encodes(env):
+    src = env.video()
+    assert probe(src).bit_depth == 8
+    ten = _convert(env, src, ConvertOptions(output_bit_depth=10), delete=True)
+    assert ten.ok and probe(src).bit_depth == 10, (ten.reason, ten.detail)
+    eight = _convert(env, src, ConvertOptions(output_bit_depth=8), delete=True)
+    assert eight.ok and probe(src).bit_depth == 8, (eight.reason, eight.detail)
+
+
+def test_explicit_eight_bit_refuses_hdr_without_touching_it(env):
+    src = make_video(env.lib / "hdr.mkv", hdr=True)
+    original = src.read_bytes()
+    result = _convert(env, src, ConvertOptions(output_bit_depth=8), delete=True)
+    assert not result.ok and "HDR precision" in result.reason
+    assert src.read_bytes() == original
+
+
 def test_dropping_tracks_and_warnings(env):
     src = make_multitrack(env.lib / "a.mkv")
     res = _convert(env, src, ConvertOptions(audio_langs=("eng",), sub_langs=()), delete=True)

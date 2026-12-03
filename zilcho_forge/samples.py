@@ -14,7 +14,7 @@ from pathlib import Path
 from . import compare, estimate, prefs, quality
 from .audio import (analyze_loudness, default_audio_track_index,
                     format_audio_note, source_audio_track_index)
-from .convert import _DV_REFUSE, _colour_tags
+from .convert import _DV_REFUSE, _colour_tags, check_output_depth
 from .db import Database
 from .ffmpeg_cmd import build_command, can_read_on_chip
 from .options import ConvertOptions
@@ -53,7 +53,8 @@ def expected_size(sample_bytes: int, sample_seconds: float, duration_s: float,
 def _choices(codec: str, encoder_id: str, options: ConvertOptions) -> tuple:
     """The choices that change the size of the result."""
     return (codec, encoder_id, options.speed, options.quality, options.audio_langs,
-            options.sub_langs, options.pack_subtitles, options.level_audio, options.boost)
+            options.sub_langs, options.pack_subtitles, options.level_audio, options.boost,
+            options.quality_value, options.output_bit_depth)
 
 
 def _stamp(path: Path):
@@ -239,6 +240,10 @@ class Sampler:
             sample.reason, sample.status = reason, "failed"
 
     def _make(self, sample, info, codec, encoder_id, device, options, threads) -> None:
+        try:
+            check_output_depth(info, codec, options)
+        except ValueError as e:
+            raise SampleError(str(e)) from None
         path = sample.path
         switches = prefs.load(self._db)
         # naming, monitoring and subtitle requests do not happen for a sample
@@ -340,6 +345,8 @@ class Sampler:
             if outcome.returncode != 0 or not out.is_file():
                 log.info("sample: %s", outcome.stderr[-400:])
                 raise SampleError(BUSY_CHIP if encoder_id != "cpu" else FAILED)
+            if options.output_bit_depth is not None and probe(out).bit_depth != options.output_bit_depth:
+                raise SampleError(f"The test encoder did not produce {options.output_bit_depth}-bit video.")
             done_steps += 1
             report(0.0)
             pixels = "yuv420p10le" if info.bit_depth > 8 else "yuv420p"
@@ -447,7 +454,7 @@ class Sampler:
             made_codec, encoder_id, made_speed, made_quality = s.key[:4]
             if (made_codec != codec or (encoder_id != "cpu") != chip
                     or (speed is not None and made_speed != speed)
-                    or made_quality != quality_choice):
+                    or made_quality != quality_choice or s.key[-2:] != (None, None)):
                 return None
             self._check(s)
             return s.expected_size

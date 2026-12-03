@@ -125,8 +125,13 @@ def _source_video_damage(path: Path, should_cancel=None) -> str:
     return "\n".join(line[:500] for line in errors[:4])
 
 
+def check_output_depth(src: MediaInfo, codec: str, options: ConvertOptions) -> None:
+    if codec != "copy" and options.output_bit_depth == 8 and (src.hdr or src.dolby_vision):
+        raise ValueError("8-bit output would drop HDR precision. Choose Match Source or 10-bit.")
+
+
 def verify(src: MediaInfo, out: MediaInfo, target_codec: str,
-           plan: TrackPlan | None = None) -> list[str]:
+           plan: TrackPlan | None = None, output_depth: int | None = None) -> list[str]:
     """Plain-words reasons the output is not good enough (empty list = passed). Without a
     `plan` no track may be lost; with one the track counts must be exactly the planned ones."""
     bad = []
@@ -146,6 +151,8 @@ def verify(src: MediaInfo, out: MediaInfo, target_codec: str,
             bad.append("The new file does not have the expected subtitle tracks.")
     if target_codec != "copy" and out.video_codec and out.video_codec != target_codec:
         bad.append("The new file is not in the video format that was asked for.")
+    if target_codec != "copy" and output_depth is not None and out.bit_depth != output_depth:
+        bad.append(f"The encoder did not produce the requested {output_depth}-bit picture.")
     return bad
 
 
@@ -530,6 +537,11 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
     except (ProbeError, OSError) as e:
         return _fail("This file could not be read, so it was left alone.", str(e))
 
+    try:
+        check_output_depth(src_info, codec, options)
+    except ValueError as e:
+        return _fail(str(e))
+
     if src_info.dolby_vision and (src_info.dv_profile == 5 or src_info.dv_bl_compat_id == 0):
         return _fail(_DV_REFUSE)
     warnings: list[str] = []
@@ -712,7 +724,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         except ProbeError as e:
             return fail("The new file could not be read back, so the original was left alone.",
                         str(e)), None
-        problems = verify(src_info, made, codec, plan)
+        problems = verify(src_info, made, codec, plan, options.output_bit_depth)
         repair = ""
         if _DURATION_MISMATCH in problems:
             if len(problems) == 1:
@@ -802,7 +814,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         staged_info = probe(staged)
     except ProbeError as e:
         return fail("The copied file could not be read back, so the original was left alone.", str(e))
-    problems = verify(verified_source, staged_info, codec, plan)
+    problems = verify(verified_source, staged_info, codec, plan, options.output_bit_depth)
     if problems or staged_info.size_bytes != good_size:
         return fail("The copy of the new file did not check out, so the original was left alone.")
     _remove(temp_file)
@@ -868,7 +880,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
     # (8) check what is now at the final path against the verified file
     try:
         final_info = probe(final)
-        bad = verify(verified_source, final_info, codec, plan)
+        bad = verify(verified_source, final_info, codec, plan, options.output_bit_depth)
         if final_info.size_bytes != good_size:
             bad.append("The new file changed after it was checked.")
         detail = " ".join(bad)

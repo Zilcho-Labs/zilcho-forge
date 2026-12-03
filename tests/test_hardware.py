@@ -241,9 +241,22 @@ def test_qsv_speeds_tested_on_an_available_codec(tmp_path):
     run = make_run(CPU_LIST + " V h264_qsv\n V hevc_qsv\n", fail={"hevc_qsv"})
     qsv = by_id(detect(run=run, dri_path=dri(tmp_path), nvidia_path=nv(tmp_path)))["qsv"]
     assert qsv.speeds == list(SPEEDS)
-    presets = [c for c in _enc_cmds(run) if "-preset" in c]
+    presets = [c for c in _enc_cmds(run) if "-preset" in c and any(a.endswith("_qsv") for a in c)]
     assert presets and all("h264_qsv" in c and c[-3:] == ["-f", "null", "-"] for c in presets)
     assert all(c[1].get("timeout") == 20 for c in run.calls if "-c:v" in c[0])
+
+
+def test_ten_bit_is_probed_separately(tmp_path):
+    base = make_run(CPU_LIST + " V h264_qsv\n V hevc_qsv\n")
+
+    def run(cmd, **kwargs):
+        if "hevc_qsv" in cmd and "main10" in cmd:
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        return base(cmd, **kwargs)
+
+    encs = by_id(detect(run=run, dri_path=dri(tmp_path), nvidia_path=nv(tmp_path)))
+    assert "hevc" in encs["qsv"].codecs and encs["qsv"].ten_bit_codecs == []
+    assert "hevc" in encs["cpu"].ten_bit_codecs
 
 
 def test_ffmpeg_missing_has_no_speeds(tmp_path):

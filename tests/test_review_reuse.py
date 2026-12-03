@@ -146,11 +146,63 @@ def test_untracked_count_is_cached_and_ignores_deleted_items(env, monkeypatch): 
     clock[0] += 61
     env.svc.list_items()
     assert len(walks) > n
-    # a deleted item whose file somehow remained counts as untracked again
+    # The raw scan finds the closed item. The review list reopens and protects it.
     held = Path(env.db.review_item(i).held_path)
     env.db.update_review_item(i, status="deleted")
     review_mod.invalidate_status_cache()
     assert count_untracked(env.db, env.review) == 1 and held.exists()
+    listed = env.svc.list_items()
+    assert listed["untracked_files"] == 0
+    (item,) = listed["items"]
+    assert item["id"] == i and item["status"] == "waiting" and item["locked"]
+    assert "found after deletion" in item["note"]
+    assert not env.svc.delete(i, force=True).ok and held.exists()
+    assert env.svc.set_locked(i, False).ok
+    assert env.svc.delete(i).ok and not held.exists()
+
+
+def test_reappeared_path_with_a_different_size_stays_untracked(env):  # noqa: F811
+    i = env.item("a.mkv")
+    held = Path(env.db.review_item(i).held_path)
+    assert env.svc.delete(i).ok
+    held.parent.mkdir(parents=True, exist_ok=True)
+    held.write_bytes(b"A different file")
+    listed = env.svc.list_items()
+    assert listed["untracked_files"] == 1 and listed["items"] == []
+    assert held.read_bytes() == b"A different file"
+
+
+def test_deleted_row_does_not_reclaim_a_file_after_a_waiting_folder_reset(env):  # noqa: F811
+    i = env.item("a.mkv")
+    held = Path(env.db.review_item(i).held_path)
+    original = held.read_bytes()
+    assert env.svc.delete(i).ok
+    held.parent.mkdir(parents=True, exist_ok=True)
+    held.write_bytes(original)
+    assert env.svc.reset_marker(True).ok
+    listed = env.svc.list_items()
+    assert listed["untracked_files"] == 1 and listed["items"] == []
+    assert env.db.review_item(i).status == "deleted"
+
+
+def test_delete_keeps_row_locked_when_file_remains_after_unlink(env, monkeypatch):  # noqa: F811
+    i = env.item("a.mkv")
+    held = Path(env.db.review_item(i).held_path)
+    remove = review_mod.os.remove
+
+    def unlink_and_reappear(path, *args, **kwargs):
+        if path == held:
+            before = held.read_bytes()
+            remove(path)
+            held.write_bytes(before)
+        else:
+            remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(review_mod.os, "remove", unlink_and_reappear)
+    result = env.svc.delete(i)
+    assert not result.ok and "found after deletion" in result.reason
+    assert env.db.review_item(i).status == "waiting" and env.db.review_item(i).locked
+    assert held.exists()
 
 
 # ---- minor 4: items belong to the waiting folder they were made for ---------------------

@@ -325,19 +325,48 @@ function chosenSpeed() {
   return nearestSpeed(state.box.speed, offeredSpeeds(state.hardware, enc.id));
 }
 
-function chosenQuality() { return currentCodec() === "copy" ? "balanced" : state.box.quality; }
+function qualityControl(codec, encoder) {
+  return state.hardware?.quality_controls?.[encoder || "cpu"]?.[codec];
+}
+
+function qualityNumber(control, preset, value) { return value ?? control?.presets[preset] ?? 22; }
+function qualityTextValue(control, value) { return (control?.metric || "Quality") + " " + value; }
+
+function setDepthChoices(id, codec, encoder, selected) {
+  const input = $(id);
+  const available = !!state.hardware?.encoders?.find((e) => e.id === encoder)?.ten_bit_codecs?.includes(codec);
+  input.querySelector('option[value="10"]').disabled = !available;
+  const wanted = selected ?? input.value;
+  input.value = String(wanted) === "10" && !available ? "" : String(wanted);
+}
+
+function requestedDepth() {
+  const value = $("output-depth").value;
+  return currentCodec() === "copy" || !value ? undefined : Number(value);
+}
+
+function chosenQuality() {
+  const codec = currentCodec();
+  const control = qualityControl(codec, encoderFor(codec)?.id);
+  if (codec === "copy") return "balanced";
+  if (!control || state.box.qualityValue == null) return state.box.quality;
+  return QUALITIES.reduce((closest, name) =>
+    Math.abs(control.presets[name] - state.box.qualityValue) < Math.abs(control.presets[closest] - state.box.qualityValue)
+      ? name : closest, "balanced");
+}
 
 // Where each step's mark sits along a slider, from 0 (left) to 1 (right).
 function tickFractions(count) {
   return count > 1 ? Array.from({ length: count }, (_, i) => i / (count - 1)) : [];
 }
 
-function setRange(input, output, ticks, index, last, label) {
-  ticks.replaceChildren(...tickFractions(last + 1).map((f) => {
+function setRange(input, output, ticks, index, last, label, first = 0, marks = last - first + 1) {
+  ticks.replaceChildren(...tickFractions(marks).map((f) => {
     const mark = el("span");
     mark.style.setProperty("--p", String(f));
     return mark;
   }));
+  input.min = String(first);
   input.max = String(last);
   input.value = String(index);
   input.setAttribute("aria-valuetext", label);
@@ -355,7 +384,9 @@ function renderConvertSummary() {
     parts.push(encName);
     const offered = enc ? offeredSpeeds(state.hardware, enc.id) : SPEEDS.slice();
     if (offered.length > 1) parts.push(SPEED_LABEL[chosenSpeed()] || chosenSpeed());
-    parts.push((QUALITY_LABEL[state.box.quality] || state.box.quality).replace(" (recommended)", ""));
+    const control = qualityControl(codec, enc?.id);
+    parts.push(qualityTextValue(control, qualityNumber(control, state.box.quality, state.box.qualityValue)));
+    if (requestedDepth()) parts.push(requestedDepth() + "-bit");
   }
   const extras = [];
   if ($("rename-pick").checked) extras.push("Rename");
@@ -372,7 +403,9 @@ function renderChoices() {
   const copy = codec === "copy";
   $("speed-field").hidden = copy;
   $("quality-field").hidden = copy;
+  $("depth-field").hidden = copy;
   if (copy) { renderConvertSummary(); return; }
+  setDepthChoices("output-depth", codec, enc?.id);
   const offered = enc ? offeredSpeeds(state.hardware, enc.id) : SPEEDS.slice();
   const slider = offered.length > 1;
   for (const id of ["speed-slider", "speed-value", "speed-hint"]) $(id).hidden = !slider;
@@ -385,7 +418,10 @@ function renderChoices() {
     const speed = chosenSpeed();
     setRange($("speed-range"), $("speed-value"), $("speed-ticks"), offered.indexOf(speed), offered.length - 1, SPEED_LABEL[speed]);
   }
-  setRange($("quality-range"), $("quality-value"), $("quality-ticks"), QUALITIES.indexOf(state.box.quality), QUALITIES.length - 1, QUALITY_LABEL[state.box.quality]);
+  const control = qualityControl(codec, enc?.id);
+  const number = qualityNumber(control, state.box.quality, state.box.qualityValue);
+  setRange($("quality-range"), $("quality-value"), $("quality-ticks"), number,
+    control?.max ?? 36, qualityTextValue(control, number), control?.min ?? 14, 12);
   renderConvertSummary();
 }
 
@@ -402,6 +438,7 @@ function applyDefaults() {
   $("unmonitor-pick").checked = !!d.unmonitor;
   $("subs-pick").value = d.subs || "off";
   state.box = { speed: d.speed, quality: d.quality, audio: {}, subs: {} };
+  $("output-depth").value = "";
   updateOptions();
   renderMore();
 }
@@ -1101,6 +1138,7 @@ function readCompareMode() {
 // One set of pictures, slider and clips; `ids` are its elements and `base` its address.
 function makeViewer(ids) {
   const v = { base: null, index: 0, token: 0, hdr: false, mode: "slider" };
+  v.sides = ["original", "new"];
   v.url = (name) => v.base + "/compare/" + v.index + "/" + name + "?t=" + v.token;
   v.slide = () => {
     const at = Math.max(0, Math.min(100, Number($(ids.slider).value)));
@@ -1136,8 +1174,8 @@ function makeViewer(ids) {
     $(ids.note).textContent = "Preparing the pictures...";
     $(ids.stage).hidden = true;
     let left = 2;
-    for (const side of ["original", "new"]) {
-      const img = $(side === "new" ? ids.newer : ids.original);
+    for (const [index, id] of [ids.original, ids.newer].entries()) {
+      const img = $(id);
       img.onload = () => {
         if (token !== v.token || --left) return;
         $(ids.stage).hidden = false;
@@ -1145,7 +1183,7 @@ function makeViewer(ids) {
         $(ids.note).textContent = v.hdr ? "HDR video: the colours shown here are only approximate." : "";
       };
       img.onerror = () => { if (token === v.token) $(ids.note).textContent = "These pictures could not be prepared."; };
-      img.src = v.url(side + ".png");
+      img.src = v.url(v.sides[index] + ".png");
     }
   };
   v.reset = () => {
@@ -1172,8 +1210,8 @@ function makeViewer(ids) {
       if (token !== v.token) return;
       $(ids.clipOriginal).muted = true;
       $(ids.clipNew).muted = true;
-      $(ids.clipOriginal).src = v.url("original.mp4");
-      $(ids.clipNew).src = v.url("new.mp4");
+      $(ids.clipOriginal).src = v.url(v.sides[0] + ".mp4");
+      $(ids.clipNew).src = v.url(v.sides[1] + ".mp4");
       $(ids.clips).hidden = false;
       $(ids.note).textContent = "";
     } catch (e) { $(ids.note).textContent = e.message; }
@@ -1220,7 +1258,7 @@ function makeViewer(ids) {
   return v;
 }
 
-const compare = { item: null, viewer: makeViewer({
+const compare = { item: null, generation: 0, tested: null, draft: null, testing: false, viewer: makeViewer({
   slider: "compare-slider", original: "compare-original", newer: "compare-new", line: "compare-line",
   moments: "compare-moments", note: "compare-note", stage: "compare-stage", clips: "compare-clips",
   clipOriginal: "clip-original", clipNew: "clip-new", clipButton: "compare-clip", both: "clip-both",
@@ -1235,24 +1273,58 @@ function momentText(seconds) {
 
 async function openCompare(item) {
   compare.item = item.id;
-  $("compare-redo").disabled = !!item.redo_status;
+  const generation = ++compare.generation;
+  compare.tested = compare.draft = null;
+  compare.testing = false;
+  $("compare-redo").disabled = true;
+  updateComparePair(false);
   $("compare-name").textContent = item.name;
   compare.viewer.reset();
   $("compare-note").textContent = "Preparing...";
   $("compare-dialog").showModal();
   try {
     const found = await post("/api/review/" + item.id + "/compare");
-    if (compare.item !== item.id) return;
+    if (compare.generation !== generation) return;
     compare.viewer.ready("/api/review/" + item.id, found, (m) => momentText(m.seconds));
+    $("compare-redo").disabled = !canRedo(item);
   } catch (e) { $("compare-note").textContent = e.message; }
 }
 
 function closedCompare() {
   const item = compare.item;
   compare.item = null;
+  compare.generation += 1;
   compare.viewer.stop();
   // removes the temporary copies; the server also clears them when it starts
   if (item !== null) api("/api/review/" + item + "/compare", { method: "DELETE" }).catch(() => {});
+}
+
+function updateComparePair(useTest) {
+  const viewer = compare.viewer;
+  const labels = useTest ? ["Current encode", "Test encode"] : ["Original", "Current encode"];
+  viewer.sides = useTest ? ["new", "test"] : ["original", "new"];
+  $("compare-left-label").textContent = $("compare-left-clip-label").textContent = labels[0];
+  $("compare-right-label").textContent = $("compare-right-clip-label").textContent = labels[1];
+  $("compare-original").alt = labels[0] + " at this moment";
+  $("compare-new").alt = labels[1] + " at this moment";
+  $("compare-slider").setAttribute("aria-label", "Compare " + labels[0] + " on the left with " + labels[1] + " on the right");
+  $("compare-pairs").hidden = !compare.tested;
+  $("compare-use-test").hidden = !useTest;
+  $("compare-test-result").hidden = !useTest;
+  if (useTest) {
+    const { body, seconds, bytes } = compare.tested;
+    const control = qualityControl(body.codec, body.encoder);
+    $("compare-test-result").textContent = qualityTextValue(control, body.quality_value)
+      + (body.output_bit_depth ? " · " + body.output_bit_depth + "-bit" : "")
+      + " · " + SPEED_LABEL[body.speed] + " · " + seconds + " s to encode · " + fmtBytes(bytes) + " test clip";
+  }
+  $("compare-original-pair").setAttribute("aria-pressed", String(!useTest));
+  $("compare-test-pair").setAttribute("aria-pressed", String(useTest));
+  const index = useTest ? compare.tested.index : viewer.index;
+  for (const button of $("compare-moments").children) {
+    button.disabled = useTest && Number(button.dataset.index) !== index;
+  }
+  if (viewer.base) viewer.show(index);
 }
 
 function wireCompare() {
@@ -1261,9 +1333,11 @@ function wireCompare() {
   $("compare-redo").addEventListener("click", () => {
     const item = state.review?.items.find((i) => i.id === compare.item);
     if (!item || !canRedo(item)) return;
-    $("compare-dialog").close();
-    openReviewRedo(item);
+    openReviewRedo(item, true);
   });
+  $("compare-original-pair").addEventListener("click", () => updateComparePair(false));
+  $("compare-test-pair").addEventListener("click", () => updateComparePair(true));
+  $("compare-use-test").addEventListener("click", queueTestedRedo);
   $("compare-dialog").addEventListener("close", closedCompare);
 }
 
@@ -1769,14 +1843,15 @@ function shownItems(data, hide, query = "", status = "") {
 
 // Tracks can be cleaned up in any format, so nothing counts as completed then.
 function visibleNow() {
-  return shownItems(state.data, $("hide-done").checked && $("codec-pick").value !== "copy", state.filterQuery, state.filterStatus);
+  return shownItems(state.data, $("hide-done").checked && $("codec-pick").value !== "copy"
+    && !requestedDepth(), state.filterQuery, state.filterStatus);
 }
 
 function renderFolder() {
   const d = state.data;
   if (!d) return;
   const grid = $("folder-grid");
-  $("hide-done").disabled = $("codec-pick").value === "copy";
+  $("hide-done").disabled = $("codec-pick").value === "copy" || !!requestedDepth();
   const shown = visibleNow();
   // a hidden item must never be acted on
   const visible = new Set([...shown.folders, ...shown.files].map((x) => x.path));
@@ -1930,16 +2005,17 @@ function currentItems() {
 function summarize() {
   const codec = $("codec-pick").value;
   const target = viewTarget();
+  const depth = requestedDepth();
   const it = currentItems();
   let count = 0, saved = 0, size = 0;
   for (const f of it.folders) {
-    count += codec === "copy" ? f.files : Math.max(0, f.files - f.converted);
+    count += codec === "copy" || depth ? f.files : Math.max(0, f.files - f.converted);
     saved += (f.savings && f.savings.saved_bytes) || 0;
     size += (f.savings && f.savings.current_bytes) || 0;
   }
   for (const f of it.files) {
     if (f.video_codec === "unknown") continue;
-    if (codec === "copy" || f.video_codec !== target) {
+    if (codec === "copy" || f.video_codec !== target || (depth && f.bit_depth !== depth)) {
       count += 1;
       saved += (f.savings && f.savings.saved_bytes) || 0;
       size += (f.savings && f.savings.current_bytes) || 0;
@@ -1974,6 +2050,8 @@ function describe(s) {
   if (s.codec === "copy") {
     return "Clean up streams in about " + s.count + " " + plural(s.count, "file", "files") + " (the picture is not re-made), " + origin;
   }
+  const depth = requestedDepth();
+  if (depth) return "Convert eligible videos to " + CODEC_LABEL[s.codec] + " " + depth + "-bit, " + origin;
   return "Convert about " + s.count + " " + plural(s.count, "file", "files") + " to " + CODEC_LABEL[s.codec] +
     (s.saved > 0 ? ", about " + fmtBytes(s.saved) + " saved" : "") + ", " + origin;
 }
@@ -2000,7 +2078,10 @@ function batchChoices(summary) {
   const subs = keepList(rows.subs, state.defaults.sub_langs, state.box.subs, unscanned);
   return {
     body: {
-      speed: chosenSpeed(), quality: chosenQuality(), audio_langs: audio.keep, sub_langs: subs.keep,
+      speed: chosenSpeed(), quality: chosenQuality(),
+      quality_value: currentCodec() === "copy" ? undefined : state.box.qualityValue,
+      output_bit_depth: requestedDepth(),
+      audio_langs: audio.keep, sub_langs: subs.keep,
       pack_subtitles: pack, move_subtitles: pack && waitingReady() && $("move-subs").checked,
       level_audio: $("level-audio").checked, boost: $("boost-pick").value,
       rename: $("rename-pick").checked,
@@ -2017,7 +2098,9 @@ function choiceNotes(c, codec, encoderId) {
   const notes = [];
   if (codec !== "copy") {
     const speed = offeredSpeeds(state.hardware, encoderId).length ? "Speed: " + SPEED_LABEL[b.speed] + ". " : "";
-    notes.push(speed + "Quality: " + QUALITY_LABEL[b.quality] + ".");
+    const control = qualityControl(codec, encoderId);
+    notes.push(speed + "Picture quality: " + qualityTextValue(control, qualityNumber(control, b.quality, b.quality_value)) + ".");
+    if (b.output_bit_depth) notes.push("Output bit depth: " + b.output_bit_depth + "-bit.");
   }
   const left = [];
   if (c.dropped.audio.length) left.push("audio in " + c.dropped.audio.map(langName).join(", "));
@@ -2078,7 +2161,7 @@ async function startBatch() {
   }
   for (const text of choiceNotes(choices, codec, enc.id)) notes.append(el("li", { text }));
   if (choices.body.rename) {
-    const preview = await post("/api/queue/preview", { paths: s.it.paths, codec }).catch(() => null);
+    const preview = await post("/api/queue/preview", { paths: s.it.paths, codec, output_bit_depth: requestedDepth() }).catch(() => null);
     notes.append(el("li", {}, "New file names:", el("ul", { class: "rename-preview" }, renameNotes(preview).map((text) => el("li", { text })))));
   }
   if (choices.body.unmonitor) notes.append(el("li", { text: "Sonarr and Radarr will stop monitoring these files." }));
@@ -2932,11 +3015,13 @@ function reviewRow(i) {
   if (i.status === "missing") chips.push(tip(TIPS.missing, "Why a video can be missing"));
   if (ready && i.status === "waiting" && !i.new_present) chips.push(el("span", { class: "chip warn" }, "⚠ New video not found"));
   if (i.linked) chips.push(el("span", { class: "chip warn" }, "⚠ Linked copy"), tip(TIPS.hardlink, "About linked files"));
-  const saves = i.saved > 0 ? "saves " + fmtBytes(i.saved) : "no space saved";
+  const extraSize = i.size_new - i.size_original;
+  const saves = i.saved > 0 ? "saves " + fmtBytes(i.saved)
+    : extraSize > 0 ? "No space saved · " + fmtBytes(extraSize) + " larger" : "No space saved";
   const moved = fmtDate(i.created_at);
   const main = el("div", { class: "rv-main" },
     el("span", { class: "rv-name", text: i.name }),
-    el("span", { class: "rv-sizes" }, fmtBytes(i.size_original) + " → " + fmtBytes(i.size_new) + ", ", el("strong", { text: saves })),
+    el("span", { class: "rv-sizes" + (i.saved <= 0 ? " no-savings" : "") }, fmtBytes(i.size_original) + " → " + fmtBytes(i.size_new) + ", ", el("strong", { text: saves })),
     el("span", { class: "rv-line" }, moved ? "Moved " + moved : "", chips));
   const score = qualityText(i);
   if (score) main.append(el("span", { class: "rv-line" + (i.quality_note === "Take a look" ? " look" : ""), text: score }));
@@ -3043,40 +3128,64 @@ function updateRedoEncoders(encoder, speed) {
   const choices = hw?.ready ? hw.encoders.filter((e) => e.available && e.codecs.includes(codec))
     .map((e) => [e.id, e.label]) : [["cpu", "Processor"]];
   $("review-redo-submit").disabled = choices.length === 0;
+  $("review-redo-test").disabled = choices.length === 0;
   setRedoChoices("review-redo-encoder", choices.length ? choices : [["", "No encoder available"]], encoder);
+  setDepthChoices("review-redo-depth", codec, $("review-redo-encoder").value);
   updateRedoSpeed(speed);
 }
 
 function updateRedoQuality() {
   const slider = $("review-redo-quality");
-  const label = QUALITY_LABEL[QUALITIES[Number(slider.value)]];
+  const control = qualityControl($("review-redo-codec").value, $("review-redo-encoder").value);
+  const label = qualityTextValue(control, Number(slider.value));
   slider.setAttribute("aria-valuetext", label);
   $("review-redo-value").textContent = label;
 }
 
-function openReviewRedo(item) {
-  const saved = item.redo_settings;
+function resetRedoQuality(saved) {
+  const slider = $("review-redo-quality");
+  const control = qualityControl($("review-redo-codec").value, $("review-redo-encoder").value);
+  slider.min = String(control?.min ?? 14);
+  slider.max = String(control?.max ?? 36);
+  slider.value = String(qualityNumber(control, saved?.quality || "balanced", saved?.quality_value));
+  updateRedoQuality();
+}
+
+function openReviewRedo(item, fromCompare = false) {
+  const saved = (fromCompare ? compare.draft : null) || item.redo_settings;
   $("review-redo-form").dataset.id = item.id;
+  $("review-redo-test").hidden = !fromCompare;
   $("review-redo-name").textContent = item.name;
   $("review-redo-error").hidden = true;
   setRedoChoices("review-redo-codec", ["hevc", "h264", "av1"].map((c) => [c, CODEC_LABEL[c]]), saved.codec);
   updateRedoEncoders(saved.encoder, saved.speed);
-  $("review-redo-quality").value = String(QUALITIES.indexOf(saved.quality));
-  updateRedoQuality();
+  setDepthChoices("review-redo-depth", $("review-redo-codec").value,
+    $("review-redo-encoder").value, saved.output_bit_depth ?? "");
+  resetRedoQuality(saved);
   $("review-redo-dialog").showModal();
 }
 
 async function submitReviewRedo(event) {
   event.preventDefault();
+  const id = Number(event.currentTarget.dataset.id);
   const button = $("review-redo-submit");
   if (button.disabled) return;
+  const body = {
+    codec: $("review-redo-codec").value, encoder: $("review-redo-encoder").value,
+    speed: $("review-redo-speed").value, quality: "balanced",
+    quality_value: Number($("review-redo-quality").value),
+    output_bit_depth: Number($("review-redo-depth").value) || null,
+  };
+  if (event.submitter === $("review-redo-test") && !$("review-redo-test").hidden) {
+    $("review-redo-dialog").close();
+    await runReviewTest(id, body);
+    return;
+  }
   button.disabled = true;
   try {
-    await post("/api/review/" + event.currentTarget.dataset.id + "/redo", {
-      codec: $("review-redo-codec").value, encoder: $("review-redo-encoder").value,
-      speed: $("review-redo-speed").value, quality: QUALITIES[Number($("review-redo-quality").value)],
-    });
+    await post("/api/review/" + id + "/redo", body);
     $("review-redo-dialog").close();
+    if (compare.item === id) $("compare-dialog").close();
     toast("Redo added to the queue.", "ok");
     await refreshReview();
     refreshQueue().catch(() => {});
@@ -3085,6 +3194,59 @@ async function submitReviewRedo(event) {
     $("review-redo-error").hidden = false;
   } finally {
     button.disabled = !$("review-redo-encoder").value;
+  }
+}
+
+async function runReviewTest(id, body) {
+  if (compare.testing || compare.item !== id) return;
+  const generation = compare.generation;
+  const index = compare.viewer.index;
+  compare.draft = body;
+  compare.testing = true;
+  for (const id of ["compare-redo", "compare-use-test", "compare-test-pair", "compare-original-pair", "compare-clip"]) $(id).disabled = true;
+  for (const button of $("compare-moments").children) button.disabled = true;
+  $("compare-note").textContent = "Encoding up to 10 seconds from the held original…";
+  try {
+    const url = "/api/review/" + id + "/test-encode";
+    const started = await post(url, { ...body, index });
+    let result;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      if (generation !== compare.generation) return;
+      result = await api(url);
+      if (result.id !== started.id) throw new Error("This comparison changed. Run the test again.");
+    } while (result.status === "running");
+    if (generation !== compare.generation) return;
+    if (result.status !== "ready") throw new Error(result.reason);
+    compare.tested = { index, body, seconds: result.seconds, bytes: result.bytes };
+    updateComparePair(true);
+  } catch (e) {
+    if (generation !== compare.generation) return;
+    updateComparePair(compare.viewer.sides[1] === "test");
+    toast(e.message, "error");
+  } finally {
+    if (generation === compare.generation) {
+      compare.testing = false;
+      for (const id of ["compare-redo", "compare-use-test", "compare-test-pair", "compare-original-pair", "compare-clip"]) $(id).disabled = false;
+    }
+  }
+}
+
+async function queueTestedRedo() {
+  if (!compare.tested || compare.testing) return;
+  const id = compare.item;
+  const button = $("compare-use-test");
+  button.disabled = true;
+  try {
+    await post("/api/review/" + id + "/redo", compare.tested.body);
+    if (compare.item === id) $("compare-dialog").close();
+    toast("Redo with the tested settings added to the queue.", "ok");
+    await refreshReview();
+    refreshQueue().catch(() => {});
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -3341,8 +3503,15 @@ function wireReview() {
   $("review-redo-form").addEventListener("submit", submitReviewRedo);
   $("review-redo-cancel").addEventListener("click", () => $("review-redo-dialog").close());
   $("review-redo-quality").addEventListener("input", updateRedoQuality);
-  $("review-redo-codec").addEventListener("change", () => updateRedoEncoders($("review-redo-encoder").value, $("review-redo-speed").value));
-  $("review-redo-encoder").addEventListener("change", () => updateRedoSpeed($("review-redo-speed").value));
+  $("review-redo-codec").addEventListener("change", () => {
+    updateRedoEncoders($("review-redo-encoder").value, $("review-redo-speed").value);
+    resetRedoQuality();
+  });
+  $("review-redo-encoder").addEventListener("change", () => {
+    updateRedoSpeed($("review-redo-speed").value);
+    setDepthChoices("review-redo-depth", $("review-redo-codec").value, $("review-redo-encoder").value);
+    resetRedoQuality();
+  });
   $("review-remove-sel").addEventListener("click", () => onReviewRemove(selectedReview(reviewRemovable)));
   $("review-reset-btn").addEventListener("click", onResetMarker);
   document.addEventListener("visibilitychange", () => {
@@ -3444,10 +3613,14 @@ function wire() {
     renderChoices();
   });
   $("quality-range").addEventListener("input", () => {
-    state.box.quality = QUALITIES[Number($("quality-range").value)] || "balanced";
+    state.box.qualityValue = Number($("quality-range").value);
     renderChoices();
   });
   for (const id of ["speed-range", "quality-range"]) $(id).addEventListener("change", () => guarded(() => refreshFolder(true)));
+  $("output-depth").addEventListener("change", () => {
+    renderConvertSummary();
+    renderFolder();
+  });
   $("more-options").addEventListener("toggle", () => {
     if (state.tracks && state.tracks.error) state.tracks = null;  // try again
     ensureTracks();
