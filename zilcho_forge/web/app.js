@@ -63,6 +63,7 @@ const state = {
   data: null,          // last /api/folders response for the current path
   rootData: null,      // last /api/folders response for the top, for the library total
   selected: new Set(),
+  selectingFolders: false,
   hardware: null,
   queue: { paused: false, jobs: [] },
   stats: null,
@@ -1741,19 +1742,37 @@ function pickBox(path, name, onChange) {
   return el("label", { class: "pick" }, input);
 }
 
+function folderCardSignature(folder) {
+  return JSON.stringify(folder) + state.selected.has(folder.path) + state.selectingFolders;
+}
+
 function folderCard(f) {
   const cls = STATUS_CLASS[f.status] || "grey";
-  const card = el("div", { class: "card " + cls + (state.selected.has(f.path) ? " selected" : ""), role: "listitem", "data-path": f.path });
-  const pick = pickBox(f.path, f.name, (on) => card.classList.toggle("selected", on));
+  const selected = state.selected.has(f.path);
+  const selecting = state.selectingFolders;
+  const card = el("div", { class: "card " + cls + (selected ? " selected" : ""), role: "listitem", "data-path": f.path });
   const info = el("span", { class: "card-info" },
     el("span", { class: "card-name", text: f.name }),
     statusLine(f.status, f.files),
     savingsBadge(f.savings, f.files),
     el("span", { class: "card-meta", text: f.files ? basisText(f.savings) : "" }),
     el("span", { class: "card-meta", text: f.files ? f.files + " " + plural(f.files, "file", "files") + ", " + f.converted + " done, " + fmtBytes(f.size_bytes) : "" }));
-  const open = el("button", { type: "button", class: "card-open", "data-action": "open", "aria-label": "Open folder " + f.name + ". " + (f.files === 0 ? "No videos found" : STATUS_LABEL[f.status] || STATUS_LABEL.grey) + ". " + (f.files ? savingsText(f.savings) : "Nothing to save"), onclick: () => navigate(f.path) },
-    folderIcon(), info);
-  card.append(pick, open);
+  const label = selecting ? "Select " + f.name : "Open folder " + f.name;
+  const action = el("button", {
+    type: "button", class: "card-open", "data-action": "open",
+    "aria-label": label + ". " + (f.files === 0 ? "No videos found" : STATUS_LABEL[f.status] || STATUS_LABEL.grey) + ". " + (f.files ? savingsText(f.savings) : "Nothing to save"),
+    "aria-pressed": selecting ? String(selected) : null,
+    onclick: () => {
+      if (!selecting) { navigate(f.path); return; }
+      const picked = !state.selected.has(f.path);
+      if (picked) state.selected.add(f.path); else state.selected.delete(f.path);
+      card.classList.toggle("selected", picked);
+      action.setAttribute("aria-pressed", String(picked));
+      card.dataset.sig = folderCardSignature(f);
+      updateSelectionUi();
+    },
+  }, selecting && el("span", { class: "folder-check", "aria-hidden": "true", text: "✓" }), folderIcon(), info);
+  card.append(action);
   return card;
 }
 
@@ -1859,7 +1878,7 @@ function renderFolder() {
   $("hidden-note").hidden = !shown.hidden;
   $("hidden-note").textContent = shown.hidden;
   const selSig = (p) => (state.selected.has(p) ? "1" : "0");
-  syncList(grid, shown.folders, (f) => f.path, (f) => JSON.stringify(f) + selSig(f.path), folderCard);
+  syncList(grid, shown.folders, (f) => f.path, folderCardSignature, folderCard);
   const empty = $("folders-empty");
   empty.hidden = shown.folders.length > 0;
   if (d.folders.length && !shown.folders.length) {
@@ -1978,6 +1997,7 @@ function loadFromHash() {
   try { p = location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : null; } catch (e) { p = null; }
   state.path = p;
   state.selected.clear();
+  state.selectingFolders = false;
   guarded(async () => {
     try { await refreshFolder(false); }
     catch (e) {
@@ -2060,6 +2080,10 @@ function updateSelectionUi() {
   const n = state.selected.size;
   $("clear-sel-btn").hidden = n === 0;
   const d = state.data;
+  const selectFolders = $("select-folders-btn");
+  selectFolders.hidden = !d || !d.folders.length;
+  selectFolders.textContent = state.selectingFolders ? "Done Selecting" : "Select Folders";
+  $("folder-select-note").hidden = !state.selectingFolders;
   $("select-all-btn").hidden = !d || !d.folders.length;
   if (!d) { $("start-note").textContent = ""; return; }
   const where = n ? n + " selected" : (d.path === null ? "the whole library" : "this folder");
@@ -3587,9 +3611,25 @@ function wireUiPolish() {
   }
 }
 
+function wireJumpToTop() {
+  const button = $("jump-to-top");
+  const update = () => {
+    button.hidden = window.scrollY <= document.documentElement.clientHeight;
+    if (button.hidden && document.activeElement === button) $("tab-" + state.tab).focus({ preventScroll: true });
+  };
+  button.addEventListener("click", () => {
+    $("tab-" + state.tab).focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  });
+  window.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("resize", update);
+  update();
+}
+
 function wire() {
   wireAbout();
   wireUiPolish();
+  wireJumpToTop();
   $("scan-btn").addEventListener("click", onScan);
   $("scan-pause").addEventListener("click", () => scanAction(state.scan.paused ? "resume" : "pause"));
   $("scan-cancel").addEventListener("click", () => scanAction("cancel"));
@@ -3640,9 +3680,14 @@ function wire() {
     const open = document.activeElement;
     if (open && open.classList && open.classList.contains("tip") && !open.contains(e.target)) open.blur();
   });
+  $("select-folders-btn").addEventListener("click", () => {
+    state.selectingFolders = !state.selectingFolders;
+    renderFolder();
+  });
   $("select-all-btn").addEventListener("click", () => {
     if (!state.data) return;
     const shown = visibleNow();
+    state.selectingFolders = shown.folders.length > 0;
     for (const x of [...shown.folders, ...shown.files]) state.selected.add(x.path);
     renderFolder();
   });

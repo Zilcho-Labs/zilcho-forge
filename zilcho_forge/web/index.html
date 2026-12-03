@@ -199,10 +199,12 @@
         <input type="search" class="folder-search" id="folder-search" placeholder="Filter folders..." aria-label="Filter folders and files by name" autocomplete="off" spellcheck="false">
         <label class="check hide-done"><input type="checkbox" id="hide-done"><span>Hide completed</span></label>
         <span class="tip" aria-label="About Hide completed" data-tip="Completed means every video inside is already in the format chosen under Convert to. Hiding them changes nothing on your server. Select All and Start leave hidden items alone. Not used with Audio &amp; tracks only.">?</span>
+        <button type="button" class="btn btn-ghost btn-small" id="select-folders-btn" aria-controls="folder-grid" hidden>Select Folders</button>
         <button type="button" class="btn btn-ghost btn-small" id="select-all-btn">Select All</button>
         <button type="button" class="btn btn-ghost btn-small" id="clear-sel-btn" hidden>Clear Selection</button>
       </div>
       <p class="field-note" id="hidden-note" role="status" hidden></p>
+      <p class="field-note" id="folder-select-note" hidden>Click or tap anywhere on a folder to select or deselect it.</p>
       <div class="cards" id="folder-grid" role="list"></div>
       <p class="empty" id="folders-empty" hidden></p>
     </section>
@@ -942,6 +944,7 @@
 
 <footer class="foot"><span>Zilcho Forge Media v__VERSION__</span> <span aria-hidden="true">·</span> <button type="button" class="foot-link" id="about-btn">About &amp; Licences</button></footer>
 
+<button type="button" class="btn jump-to-top" id="jump-to-top" aria-label="Jump to Top" title="Jump to Top" hidden><span aria-hidden="true">↑</span></button>
 <div class="toasts" id="toasts" role="status" aria-live="polite" aria-label="Messages"></div>
 </body>
 </html>

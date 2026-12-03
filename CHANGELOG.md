@@ -4,6 +4,11 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.2.0 (December 3, 2026)
+
+- Choose Select Folders, then click or tap anywhere on a folder card to select or deselect it. Choose Done Selecting to return to browsing with your picks intact.
+- Jump to Top appears after you scroll past one screen and returns you to the top with your selections intact.
+
 ## 1.1.5 (December 3, 2026)
 
 - Convert and Redo show exact encoder quality values from 14 to 36. Choose Match Source, 8-bit, or 10-bit where available. Forge checks the requested bit depth and protects HDR sources from forced 8-bit output.
