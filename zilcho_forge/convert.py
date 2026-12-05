@@ -57,7 +57,7 @@ _SUBS_CHANGED = "A subtitle file changed while converting, so nothing was replac
 _PLAYBACK_FAILURE = "The new video failed the playback check. The original was left alone."
 _DURATION_MISMATCH = "The new file is a different length from the original."
 _DURATION_TOLERANCE = 1.0
-_PICTURE_TOLERANCE = 0.25
+_TIMELINE_TOLERANCE = 0.25
 _SOURCE_DAMAGE = ("The original file contains damaged video data. Replace it with a clean "
                   "copy, then try again. The original was left alone.")
 _TIMESTAMP_FAILURE = ("FFmpeg reported a timestamp error while processing this file. "
@@ -200,16 +200,21 @@ def _packet_timelines(path: Path, streams: str, should_cancel) -> dict[int, _Pac
     return timelines
 
 
-def _recover_dropped_audio_tail(src: MediaInfo, out: MediaInfo, plan: TrackPlan | None,
+def _matching_timeline(before: _PacketTimeline, after: _PacketTimeline, *, count_packets: bool = True) -> bool:
+    return ((not count_packets or before.packets == after.packets)
+            and abs(before.start - after.start) <= _TIMELINE_TOLERANCE
+            and abs(before.end - after.end) <= _TIMELINE_TOLERANCE)
+
+
+def _recover_dropped_track_tail(src: MediaInfo, out: MediaInfo, plan: TrackPlan | None,
                                 should_cancel) -> str:
-    """Accept only a shorter container whose entire playable picture is still present."""
-    if plan is None or not plan.audio or src.duration_s <= out.duration_s:
+    """Accept a shorter container only when omitted tracks explain its length and playback is intact."""
+    if plan is None or src.duration_s <= out.duration_s:
         return ""
-    kept = {track.index for track in plan.audio}
-    if plan.effect is not None:
-        kept.add(plan.effect.index)
-    dropped = {track.index for track in src.tracks if track.kind == "audio" and track.index not in kept}
-    if not dropped:
+    kept = {track.index for track in plan.audio + plan.subtitles}
+    dropped_audio = {track.index for track in src.tracks if track.kind == "audio" and track.index not in kept}
+    dropped_subs = {track.index for track in src.tracks if track.kind == "subtitle" and track.index not in kept}
+    if not dropped_audio and not dropped_subs:
         return ""
     original = _packet_timelines(src.path, "V", should_cancel)
     if not original:
@@ -217,28 +222,42 @@ def _recover_dropped_audio_tail(src: MediaInfo, out: MediaInfo, plan: TrackPlan 
     video_end = max(track.end for track in original.values())
     if abs(video_end - out.duration_s) > _DURATION_TOLERANCE:
         return ""
+    audio = _packet_timelines(src.path, "a", should_cancel) if src.audio_tracks else {}
+    subtitles = _packet_timelines(src.path, "s", should_cancel) if dropped_subs else {}
+    tails = [(kind, timeline.end) for kind, tracks, indices in (
+        ("audio", audio, dropped_audio), ("subtitle", subtitles, dropped_subs),
+    ) for index, timeline in tracks.items() if index in indices
+        and abs(timeline.end - src.duration_s) <= _DURATION_TOLERANCE
+        and timeline.end - video_end > _DURATION_TOLERANCE]
+    if not tails:
+        return ""
     picture = _packet_timelines(out.path, "V", should_cancel)
-    if len(picture) != len(original):
+    if len(picture) != len(original) or any(
+        not _matching_timeline(original[before], picture[after])
+        for before, after in zip(sorted(original), sorted(picture))
+    ):
         return ""
-    for before, after in zip(sorted(original), sorted(picture)):
-        first, second = original[before], picture[after]
-        if (first.packets != second.packets or abs(first.start - second.start) > _PICTURE_TOLERANCE
-                or abs(first.end - second.end) > _PICTURE_TOLERANCE):
+    if plan.audio:
+        output_audio = _packet_timelines(out.path, "a", should_cancel)
+        selected = plan.audio + ([plan.effect] if plan.effect is not None else [])
+        if len(output_audio) != len(selected):
             return ""
-    audio = _packet_timelines(src.path, "a", should_cancel)
-    audio_end = max((audio[index].end for index in dropped & audio.keys()), default=0.0)
-    if (abs(audio_end - src.duration_s) > _DURATION_TOLERANCE
-            or audio_end - video_end <= _DURATION_TOLERANCE):
-        return ""
-    difference = audio_end - video_end
-    return (f"An audio track excluded by your settings added {difference:.1f} seconds "
-            "after the picture. Forge kept the selected tracks and accepted the shorter file "
-            "after verifying the full picture.")
+        for position, (track, index) in enumerate(zip(selected, sorted(output_audio))):
+            before = audio.get(track.index)
+            if before is None or not _matching_timeline(
+                before, output_audio[index], count_packets=position < len(plan.audio),
+            ):
+                return ""
+    kind, end = max(tails, key=lambda tail: tail[1])
+    track_name = "An audio track" if kind == "audio" else "A subtitle track"
+    return (f"{track_name} excluded by your settings added {end - video_end:.1f} seconds "
+            "after the picture. Forge accepted the shorter file after verifying the full picture "
+            "and the timing of all selected audio tracks.")
 
 
 def _decode_problem(path: Path, start: float | None, seconds: float | None, timeout: int,
-                    duration_s: float = 0, on_progress=None, should_cancel=None) -> str:
-    """Decode only the first video stream; fail on any error or if no frame came out."""
+                    duration_s: float = 0, on_progress=None, should_cancel=None, *, check_audio=False) -> str:
+    """Decode the first video stream and optionally all audio, failing on any error."""
     cmd = ["ffmpeg", "-v", "error", "-nostdin", "-progress", "pipe:1"]
     if start is not None:
         cmd += ["-ss", f"{start:.3f}"]
@@ -247,7 +266,10 @@ def _decode_problem(path: Path, start: float | None, seconds: float | None, time
     # The null output counts time in whole frames unless told otherwise. ffmpeg 5.1 then rounds
     # two neighbouring frames of a sound-offset 23.976 or 24 fps video to the same number and
     # reports a good file as broken. Microseconds keep them apart.
-    cmd += ["-i", str(path), "-map", "0:V:0", "-enc_time_base:v", "1:1000000", "-f", "null", "-"]
+    cmd += ["-i", str(path), "-map", "0:V:0"]
+    if check_audio:
+        cmd += ["-map", "0:a?"]
+    cmd += ["-enc_time_base:v", "1:1000000", "-f", "null", "-"]
     try:
         done = run_ffmpeg(cmd, duration_s, on_progress, should_cancel, timeout=timeout)
     except OSError as e:
@@ -271,7 +293,7 @@ def playback_ok(path: Path, duration_s: float | None = None, full: bool = False,
 
 
 def _playback_problem(path: Path, duration_s: float | None, full: bool,
-                      on_progress=None, should_cancel=None) -> str:
+                      on_progress=None, should_cancel=None, *, check_audio=False) -> str:
     path = Path(path)
     if duration_s is None:
         try:
@@ -280,7 +302,7 @@ def _playback_problem(path: Path, duration_s: float | None, full: bool,
             return str(e)
     if full:
         return _decode_problem(path, None, None, max(600, int(duration_s * 4)), duration_s,
-                               on_progress, should_cancel)
+                               on_progress, should_cancel, check_audio=check_audio)
     problem = _decode_problem(path, 0, 30, 300, should_cancel=should_cancel)
     if problem:
         return f"Start of video:\n{problem}"
@@ -729,7 +751,7 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
         if _DURATION_MISMATCH in problems:
             if len(problems) == 1:
                 on_stage("checking")
-                repair = _recover_dropped_audio_tail(src_info, made, plan, should_cancel)
+                repair = _recover_dropped_track_tail(src_info, made, plan, should_cancel)
                 if cancelled():
                     return gone(), None
             if not repair:
@@ -748,7 +770,8 @@ def _convert(src, codec, encoder_id, temp_dir, delete_original, threads, device,
             notes.append("The output could not copy the original subtitle format. "
                          "Forge converted the selected subtitles to SRT.")
         problem = _playback_problem(temp_file, made.duration_s, full=check_full or bool(notes),
-                                    on_progress=on_progress, should_cancel=should_cancel)
+                                    on_progress=on_progress, should_cancel=should_cancel,
+                                    check_audio=bool(repair))
         if cancelled():
             return gone(), None
         if problem:

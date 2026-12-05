@@ -379,6 +379,7 @@ select option:disabled { color: var(--muted); }
   display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 8px 12px;
   padding: 10px 14px 10px 4px; background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius-sm);
 }
+.rv.repaired { border-color: #8159a7; }
 .rv.selected { border-color: var(--accent); }
 .rv .pick { position: static; }
 .rv-main { min-width: 0; display: flex; flex-direction: column; gap: 4px; }

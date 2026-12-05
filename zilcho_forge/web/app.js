@@ -3023,7 +3023,7 @@ function repairNote(note) {
 function reviewRow(i) {
   const ready = !!(state.review && state.review.ready);
   const can = reviewDeletable(i);
-  const row = el("li", { class: "rv" + (state.reviewSel.has(i.id) ? " selected" : ""), "data-id": i.id });
+  const row = el("li", { class: "rv" + (i.repair_note ? " repaired" : "") + (state.reviewSel.has(i.id) ? " selected" : ""), "data-id": i.id });
   const input = el("input", { type: "checkbox", "data-action": "pick", "aria-label": "Select " + i.name });
   input.checked = state.reviewSel.has(i.id);
   input.disabled = !reviewKind(i);

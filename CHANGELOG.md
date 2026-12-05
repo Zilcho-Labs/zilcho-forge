@@ -4,6 +4,10 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.2.1 (December 5, 2026)
+
+- Forge can recover a conversion shortened by an excluded subtitle track after checking the full picture and selected audio. Verified repairs have a purple note in History and Waiting to Delete, with a purple border on the waiting item.
+
 ## 1.2.0 (December 3, 2026)
 
 - Choose Select Folders, then click or tap anywhere on a folder card to select or deselect it. Choose Done Selecting to return to browsing with your picks intact.

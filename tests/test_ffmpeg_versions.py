@@ -75,6 +75,49 @@ def test_dropped_long_audio_does_not_hide_a_shortened_picture(tmp_path, truncate
 
 
 
+@pytest.mark.parametrize("damage", ["none", "video", "audio"])
+def test_dropped_long_subtitle_requires_complete_picture_and_audio(tmp_path, damage):
+    src = tmp_path / "long-french-subtitle.mkv"
+    english = tmp_path / "english.srt"
+    french = tmp_path / "french.srt"
+    english.write_text("1\n00:00:00,500 --> 00:00:01,000\nEnglish\n", encoding="utf-8")
+    french.write_text("1\n00:00:07,000 --> 00:00:08,000\nFrench tail\n", encoding="utf-8")
+    subprocess.run(
+        ["ffmpeg", "-v", "error",
+         "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24000/1001:duration=5",
+         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=5",
+         "-i", str(english), "-i", str(french),
+         "-map", "0:v", "-map", "1:a", "-map", "2:s", "-map", "3:s",
+         "-c:v", "libx264", "-c:a", "ac3", "-c:s", "srt", "-metadata:s:a:0", "language=eng",
+         "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=fre", str(src)],
+        check=True, capture_output=True)
+    original = src.read_bytes()
+    assert probe(src).duration_s == pytest.approx(8, abs=0.06)
+
+    def encode(cmd, *args):
+        if damage == "video":
+            cmd = [*cmd[:-1], "-vf", "trim=duration=3", cmd[-1]]
+        elif damage == "audio":
+            cmd = [*cmd[:-1], "-c:a:0", "ac3", "-af", "atrim=duration=3", cmd[-1]]
+        return run_ffmpeg(cmd, *args)
+
+    result = _convert(tmp_path, src, ConvertOptions(speed="veryfast", audio_langs=("eng",), sub_langs=("eng",)),
+                      run_encode=encode)
+    if damage != "none":
+        assert not result.ok
+        assert "different length" in result.reason
+        assert not result.repair_note
+        assert src.read_bytes() == original
+        return
+    assert result.ok, (result.reason, result.detail)
+    assert "A subtitle track excluded by your settings added 3.0 seconds" in result.repair_note
+    assert "timing of all selected audio tracks" in result.repair_note
+    output = probe(result.new_path)
+    assert output.duration_s == pytest.approx(5, abs=0.06)
+    assert [(track.kind, track.language) for track in output.tracks] == [("audio", "eng"), ("subtitle", "eng")]
+    assert src.with_name(src.name + ".original").read_bytes() == original
+
+
 def test_mkv_cover_art_is_not_sent_to_the_video_encoder(tmp_path):
     clip = _clip(tmp_path / "clip.mp4", "24")
     cover = tmp_path / "cover.jpg"
