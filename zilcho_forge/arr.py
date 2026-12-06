@@ -9,6 +9,7 @@ works towards that and can safely run again, so anything unreachable is simply r
 import json
 import logging
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -21,6 +22,9 @@ log = logging.getLogger("zilcho_forge")
 APPS = {"sonarr": "Sonarr", "radarr": "Radarr"}
 TIMEOUT_S = 15
 RETRY_S = 60
+VERIFY_WAIT_S = 15  # how long to wait, at most, for the rescan to finish before looking
+POLL_S = 1
+VERIFY_TRIES = 3  # looks at the app (a minute apart) before reporting that it did not take
 _META = "connections"
 
 
@@ -170,10 +174,54 @@ class ArrClient:
         else:
             self._call("PUT", "episode/monitor", {"episodeIds": ids, "monitored": value})
 
-    def rescan(self, item_id: int) -> None:
+    def rescan(self, item_id: int):
+        """Ask for a rescan; returns the command's id (None if the app did not give one)."""
         body = ({"name": "RescanMovie", "movieId": item_id} if self.app == "radarr"
                 else {"name": "RescanSeries", "seriesId": item_id})
-        self._call("POST", "command", body)
+        sent = self._call("POST", "command", body)
+        return sent.get("id") if isinstance(sent, dict) else None
+
+    def command_state(self, command_id) -> str:
+        """"done", "failed" or "running" for a command asked for earlier."""
+        try:
+            status = str(self._call("GET", f"command/{int(command_id)}").get("status", ""))
+        except (AttributeError, TypeError, ValueError):
+            raise ArrError(f"{self.name} sent an answer Forge could not read.") from None
+        if status == "completed":
+            return "done"
+        return "failed" if status in ("failed", "aborted", "cancelled", "orphaned") else "running"
+
+    def holds(self, item: dict, path) -> str | None:
+        """None when the app lists the file at `path` for this movie or these episodes.
+        Otherwise what it lists instead (a file name, or "no file")."""
+        ours = "/" + Path(path).as_posix().lstrip("/")
+
+        def folder_of(thing) -> str:
+            return str(thing.get("path") or "").replace("\\", "/").rstrip("/").split("/")[-1]
+
+        def matches(folder: str, relative: str) -> bool:
+            return bool(folder and relative and ours.endswith(f"/{folder}/{relative}"))
+
+        try:
+            if self.app == "radarr":
+                movie = self._call("GET", f"movie/{int(item['id'])}")
+                relative = str((movie.get("movieFile") or {}).get("relativePath") or "")
+                relative = relative.replace("\\", "/")
+                return None if matches(folder_of(movie), relative) else (
+                    relative.rsplit("/", 1)[-1] or "no file")
+            folder = folder_of(self._call("GET", f"series/{int(item['id'])}"))
+            names = {f["id"]: str(f.get("relativePath") or "").replace("\\", "/")
+                     for f in self._call("GET", "episodefile", seriesId=item["id"]) or []}
+            wanted = set(item["episodes"])
+            listed = []
+            for episode in self._call("GET", "episode", seriesId=item["id"]) or []:
+                if episode["id"] in wanted:
+                    relative = names.get(episode.get("episodeFileId"), "")
+                    if not matches(folder, relative):
+                        listed.append(relative.rsplit("/", 1)[-1] or "no file")
+            return ", ".join(dict.fromkeys(listed)) if listed else None
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise ArrError(f"{self.name} sent an answer Forge could not read.") from None
 
 
 class ArrService:
@@ -275,7 +323,17 @@ class ArrService:
             with self._lock:  # one at a time, so a slow app never holds up a conversion long
                 link = self._db.arr_link(waiting["job_id"])
                 if link and link.get("pending"):
-                    self._sync(link)
+                    for note in self._sync(link):
+                        if "try again" not in note:  # a verdict on the finished job
+                            self._note_job(link["job_id"], note)
+
+    def _note_job(self, job_id: int, note: str) -> None:
+        try:
+            job = self._db.job(job_id)
+            if job is not None and note not in job.warnings:
+                self._db.update_job(job_id, warnings=[*job.warnings, note])
+        except Exception:
+            log.exception("could not add a note to job %s", job_id)
 
     def status(self) -> dict:
         return {"pending": len(self._db.pending_arr_links())}
@@ -342,12 +400,51 @@ class ArrService:
             on = set(client.current(item))
             client.set_monitored([i for i in link["changed"] if i not in on], True)
             link["applied"] = False
-        if goal in ("finished", "restore") and not link["rescanned"]:
-            client.rescan(item["id"])
-            link["rescanned"] = True
+        notes: list[str] = []
+        if goal in ("finished", "restore"):
+            if not link["rescanned"]:
+                link["rescan_id"] = client.rescan(item["id"])
+                link["rescanned"] = True
+                link["verify"] = {"tries": 0}
+                self._db.save_arr_link(link)  # the rescan is asked for only once
+            if link.get("verify") is not None:
+                notes = self._verify(client, link)
+                if link.get("verify") is not None:  # not settled yet: look again later
+                    link["pending"] = True
+                    self._db.save_arr_link(link)
+                    return []
         link["pending"] = False
         self._db.save_arr_link(link)
-        return []
+        return notes
+
+    def _verify(self, client: ArrClient, link: dict) -> list[str]:
+        """After the rescan: does the app now list the file Forge put there? Apps scan in
+        the background and can be slow, so a "not yet" gets a few more looks, a minute apart,
+        before anyone is told. Clears link["verify"] once it is settled."""
+        check = link["verify"]
+        name = APPS[link["app"]]
+        path = link["new_path"] if link["goal"] == "finished" else link["old_path"]
+        state = "done"
+        if link.get("rescan_id") is not None:
+            deadline = time.monotonic() + (VERIFY_WAIT_S if check["tries"] == 0 else 0)
+            while (state := client.command_state(link["rescan_id"])) == "running" \
+                    and time.monotonic() < deadline:
+                time.sleep(POLL_S)
+        listed = client.holds(link["item"], path) if state == "done" else "no file"
+        if state == "done" and listed is None:
+            link["verify"] = None
+            return []
+        check["tries"] += 1
+        if check["tries"] < VERIFY_TRIES:
+            return []
+        link["verify"] = None
+        file = Path(path).name
+        if state == "done":
+            return [f"{name} still lists {listed}, not {file}. Open it in {name} and check that "
+                    "the right file is linked."]
+        return [f"Forge could not confirm that {name} picked up {file}"
+                f"{' (its rescan failed)' if state == 'failed' else ''}. "
+                f"Open it in {name} and check that the right file is linked."]
 
     def _take_over(self, link: dict) -> None:
         """A newer job for the same movie or episode replaces older unfinished ones, so an

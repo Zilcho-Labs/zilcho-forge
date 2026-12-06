@@ -28,7 +28,8 @@ class Fake:
     def __init__(self, app):
         self.app, self.calls, self.down = app, [], False
         self.redirect = None
-        self.movies = [{"id": 7, "monitored": True, "path": "/data/movies/Heat (1995)",
+        self.on_rescan, self.command_status = None, "completed"
+        self.movies =[{"id": 7, "monitored": True, "path": "/data/movies/Heat (1995)",
                         "movieFile": {"relativePath": "Heat.1995.mp4"}}]
         self.series = [{"id": 3, "path": "/data/tv/Show"}]
         self.files = [{"id": 30, "seriesId": 3, "relativePath": "Season 1/Show.S01E01.mp4"}]
@@ -74,6 +75,12 @@ class Fake:
             return {"appName": self.app, "version": "5.0"}
         if path == "/api/v3/movie":
             return self.movies
+        if method == "POST" and path == "/api/v3/command":
+            if self.on_rescan:
+                self.on_rescan(body)
+            return {"id": 99, "status": self.command_status}
+        if method == "GET" and path == "/api/v3/command/99":
+            return {"id": 99, "status": self.command_status}
         if method == "GET" and path.startswith("/api/v3/series/"):
             wanted = int(path.rsplit("/", 1)[1])
             return next((s for s in self.series if s["id"] == wanted), {})
@@ -166,6 +173,12 @@ def env(tmp_path, clip, radarr):
     e = E()
     e.app, e.db, e.queue, e.arr, e.video = app, app.state.db, app.state.queue, app.state.arr, video
     e.client = TestClient(app)
+
+    def picks_up_the_file_on_disk(body):  # what a real rescan does
+        now = next(p for p in folder.iterdir() if p.suffix in (".mkv", ".mp4"))
+        radarr.movies[0]["movieFile"] = {"relativePath": now.name}
+
+    radarr.on_rescan = picks_up_the_file_on_disk
     r = e.client.put("/api/connections/radarr", json={"url": radarr.url, "api_key": KEY})
     assert r.status_code == 200, r.text
     return e
@@ -188,6 +201,58 @@ def test_conversion_unmonitors_and_rescans_and_restore_undoes_it(env, radarr):
     assert res.ok, res.reason
     assert radarr.movies[0]["monitored"] is True
     assert len(radarr.commands()) == 2
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    monkeypatch.setattr("zilcho_forge.arr.VERIFY_WAIT_S", 0)
+    monkeypatch.setattr("zilcho_forge.arr.POLL_S", 0)
+
+
+def test_rescan_is_checked_and_a_matching_file_raises_no_warning(env, radarr):
+    job = convert(env, rename=True)
+    assert [c[1] for c in radarr.calls if c[0] == "GET"].count("/api/v3/command/99") == 1
+    assert not any("Radarr" in w for w in job.warnings)
+    assert env.arr.status()["pending"] == 0
+
+
+def test_warns_when_radarr_still_lists_the_old_file(env, radarr, no_waiting):
+    radarr.on_rescan = None  # the app did not pick the new file up
+    job = convert(env, rename=True)
+    assert env.arr.status()["pending"] == 1  # given time before anyone is told
+    for _ in range(3):
+        env.arr.retry()
+    assert env.arr.status()["pending"] == 0
+    warnings = env.db.job(job.id).warnings
+    assert any("Radarr still lists Heat.1995.mp4" in w for w in warnings), warnings
+
+
+def test_a_slow_rescan_is_confirmed_later_without_a_warning(env, radarr, no_waiting):
+    radarr.command_status = "started"
+    job = convert(env, rename=True)
+    assert env.arr.status()["pending"] == 1
+    radarr.command_status = "completed"
+    env.arr.retry()
+    assert env.arr.status()["pending"] == 0
+    assert not any("Radarr" in w for w in env.db.job(job.id).warnings)
+    assert len(radarr.commands()) == 1  # the rescan was not asked for twice
+
+
+def test_a_rescan_that_never_finishes_is_reported(env, radarr, no_waiting):
+    radarr.command_status = "started"
+    job = convert(env, rename=True)
+    for _ in range(3):
+        env.arr.retry()
+    assert any("could not confirm" in w for w in env.db.job(job.id).warnings)
+    assert env.arr.status()["pending"] == 0
+
+
+def test_sonarr_check_compares_every_episode_file(sonarr):
+    c = ArrClient("sonarr", sonarr.url, KEY)
+    item = {"id": 3, "episodes": [301], "monitored": [301]}
+    assert c.holds(item, "/media/tv/Show/Season 1/Show.S01E01.mp4") is None
+    assert c.holds(item, "/media/tv/Show/Season 1/Show.S01E01.1080p.mkv") == "Show.S01E01.mp4"
+    assert c.holds({**item, "episodes": [302]}, "/media/tv/Show/Season 1/x.mkv") == "no file"
 
 
 def test_unmonitor_off_still_rescans(env, radarr):

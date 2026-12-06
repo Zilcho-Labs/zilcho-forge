@@ -4,6 +4,10 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.3.1 (December 6, 2026)
+
+- After a conversion or restore, Forge now checks that Sonarr or Radarr lists the new file for the right movie or episodes. If the app still shows another file, or its rescan never finishes, the job gets a warning that names the file so you can check it there.
+
 ## 1.3.0 (December 6, 2026)
 
 - Selecting folders or files in Library now opens a floating bottom action bar (Try First, Start, Clear) so you do not have to scroll back to the top on long libraries.
