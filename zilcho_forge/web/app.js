@@ -82,6 +82,9 @@ const state = {
   reviewBusy: false,
   filterQuery: "",
   filterStatus: "",
+  historyData: null,
+  historyFilter: "all",
+  historyQuery: "",
 };
 
 const COMPARE_MODE_KEY = "forge.compare_mode";
@@ -136,8 +139,13 @@ function upgradeTips(root) {
     if (!t.hasAttribute("aria-label") && t.textContent.trim() === "?") t.setAttribute("aria-label", "More information");
     t.append(bubble);
     const place = () => {
+      t.classList.remove("tip-down");
       bubble.style.setProperty("--shift", "0px");
-      const r = bubble.getBoundingClientRect();
+      let r = bubble.getBoundingClientRect();
+      if (r.top < 8 && t.getBoundingClientRect().bottom + r.height + 16 <= window.innerHeight) {
+        t.classList.add("tip-down");
+        r = bubble.getBoundingClientRect();
+      }
       const m = 8;
       let shift = 0;
       if (r.left < m) shift = m - r.left;
@@ -951,6 +959,18 @@ function ticked(container) {
   return [...container.querySelectorAll("input:checked")].map((b) => b.value);
 }
 
+function companionHref(raw) {
+  const s = (raw || "").trim();
+  if (!s) return "";
+  try {
+    const hasHttp = /^https?:/i.test(s) && s.includes("//");
+    const hostPort = /^[a-z0-9.-]+:\d+([/?#]|$)/i.test(s);
+    if (!hasHttp && !hostPort && /^[a-z][a-z0-9+.-]*:/i.test(s)) return "";
+    const u = new URL(hasHttp ? s : "http:" + "//" + s);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
+  } catch (e) { return ""; }
+}
+
 function showSubs(c) {
   state.subs = c;
   $("subs-url").value = c.url;
@@ -959,6 +979,12 @@ function showSubs(c) {
   $("subs-remove").hidden = !c.has_key;
   $("subs-langs").replaceChildren(...langBoxes(c.languages, null));
   $("subs-field").hidden = !c.has_key;
+  const link = $("subs-open-link");
+  const href = companionHref(c.url);
+  if (link) {
+    link.hidden = !href;
+    if (href) link.href = href; else link.removeAttribute("href");
+  }
 }
 
 async function loadSubs() { showSubs(await api("/api/subs")); }
@@ -2076,6 +2102,37 @@ function describe(s) {
     (s.saved > 0 ? ", about " + fmtBytes(s.saved) + " saved" : "") + ", " + origin;
 }
 
+function selectionLabel(selected, data) {
+  const n = selected.size;
+  if (!n) return "0 selected";
+  if (!data) return n + " selected";
+  const folderPaths = new Set((data.folders || []).map((f) => f.path));
+  let folders = 0, files = 0;
+  for (const p of selected) {
+    if (folderPaths.has(p)) folders++; else files++;
+  }
+  if (folders && !files) return folders + " " + plural(folders, "folder", "folders") + " selected";
+  if (files && !folders) return files + " " + plural(files, "file", "files") + " selected";
+  return n + " items selected";
+}
+
+function updateSelectBar() {
+  const bar = $("select-bar");
+  if (!bar) return;
+  const d = state.data;
+  const show = state.tab === "library" && !!d && state.selected.size > 0;
+  bar.hidden = !show;
+  if (show) {
+    $("select-bar-count").textContent = selectionLabel(state.selected, d);
+    $("select-bar-start").disabled = state.starting;
+    $("select-bar-try").hidden = !tryPath(state.selected, d.files);
+  }
+  if (document.body && document.body.classList) document.body.classList.toggle("has-select-bar", show);
+  if (document.documentElement && document.documentElement.style && document.documentElement.style.setProperty) {
+    document.documentElement.style.setProperty("--select-bar-h", show ? (bar.offsetHeight || 68) + "px" : "0px");
+  }
+}
+
 function updateSelectionUi() {
   const n = state.selected.size;
   $("clear-sel-btn").hidden = n === 0;
@@ -2085,11 +2142,12 @@ function updateSelectionUi() {
   selectFolders.textContent = state.selectingFolders ? "Done Selecting" : "Select Folders";
   $("folder-select-note").hidden = !state.selectingFolders;
   $("select-all-btn").hidden = !d || !d.folders.length;
-  if (!d) { $("start-note").textContent = ""; return; }
+  if (!d) { $("start-note").textContent = ""; updateSelectBar(); return; }
   const where = n ? n + " selected" : (d.path === null ? "the whole library" : "this folder");
   $("start-note").textContent = "Will act on " + where + ".";
   $("start-btn").disabled = state.starting;
   $("try-btn").hidden = !tryPath(state.selected, d.files);
+  updateSelectBar();
   ensureTracks();
 }
 
@@ -2748,14 +2806,63 @@ function historyNode(j) {
   return node;
 }
 
-async function refreshHistory() {
-  guarded(async () => renderSavings(await api("/api/savings")));
-  const d = await api("/api/history");
-  syncList($("history-list"), d.jobs, (j) => j.id, (j) => JSON.stringify([j.status, j.reason, j.detail, j.repair_note, j.original, j.warnings, j.mine, j.added_by]), historyNode);
-  $("history-empty").hidden = d.jobs.length > 0;
-  $("history-summary").textContent = d.total > d.jobs.length
+const HISTORY_GROUPS = [
+  ["all", "All", () => true],
+  ["done", "Done", (j) => j.status === "done"],
+  ["repaired", "Repaired", (j) => j.status === "done" && !!j.repair_note],
+  ["failed", "Failed", (j) => j.status === "failed"],
+  ["cancelled", "Removed", (j) => j.status === "cancelled"],
+];
+
+function filterHistory(jobs, group, query) {
+  const entry = HISTORY_GROUPS.find((g) => g[0] === group) || HISTORY_GROUPS[0];
+  const q = (query || "").trim().toLowerCase();
+  return (jobs || []).filter((j) => {
+    if (!entry[2](j)) return false;
+    if (!q) return true;
+    return [j.name, j.reason, j.repair_note, j.added_by].some((s) => s && String(s).toLowerCase().includes(q));
+  });
+}
+
+function renderHistory() {
+  const d = state.historyData;
+  if (!d) return;
+  const box = $("history-filter");
+  if (box) {
+    box.replaceChildren();
+    for (const [key, label, test] of HISTORY_GROUPS) {
+      const count = d.jobs.filter(test).length;
+      if (key !== "all" && !count && state.historyFilter !== key) continue;
+      const b = el("button", {
+        type: "button",
+        class: "btn btn-small history-chip" + (state.historyFilter === key ? " active" : ""),
+        "aria-pressed": state.historyFilter === key ? "true" : "false",
+        text: key === "all" ? label + " (" + d.jobs.length + ")" : label + " (" + count + ")",
+      });
+      b.addEventListener("click", () => { state.historyFilter = key; renderHistory(); });
+      box.append(b);
+    }
+  }
+  const shown = filterHistory(d.jobs, state.historyFilter, state.historyQuery);
+  syncList($("history-list"), shown, (j) => j.id, (j) => JSON.stringify([j.status, j.reason, j.detail, j.repair_note, j.original, j.warnings, j.mine, j.added_by]), historyNode);
+  const empty = $("history-empty");
+  empty.hidden = shown.length > 0;
+  empty.textContent = d.jobs.length
+    ? "No history items match your current filter."
+    : "Finished conversions and items removed from the queue are listed here.";
+  const base = d.total > d.jobs.length
     ? "Showing the newest " + d.jobs.length + " of " + d.total + " items."
     : (d.total ? d.total + " " + plural(d.total, "item", "items") : "");
+  const filtered = state.historyFilter !== "all" || state.historyQuery.trim();
+  $("history-summary").textContent = filtered && d.jobs.length
+    ? "Showing " + shown.length + " of " + d.jobs.length + " loaded " + plural(d.jobs.length, "item", "items") + "."
+    : base;
+}
+
+async function refreshHistory() {
+  guarded(async () => renderSavings(await api("/api/savings")));
+  state.historyData = await api("/api/history");
+  renderHistory();
 }
 
 function renderStats() {
@@ -2890,6 +2997,7 @@ function setTab(name) {
     $("panel-" + id).hidden = !on;
   }
   $("legend-row").hidden = name !== "library";
+  updateSelectBar();
   if (name === "history") guarded(refreshHistory);
   if (name === "health") guarded(loadHealthPage); else { clearTimeout(damageTimer); clearTimeout(audioCheckTimer); }
   if (name === "rules") guarded(loadRulesPage);
@@ -3609,6 +3717,21 @@ function wireUiPolish() {
       for (const card of cards) card.hidden = group !== "all" && card.dataset.group !== group;
     });
   }
+
+  const histSearch = $("history-search");
+  if (histSearch) {
+    histSearch.addEventListener("input", () => {
+      state.historyQuery = histSearch.value;
+      renderHistory();
+    });
+  }
+
+  const barStart = $("select-bar-start");
+  if (barStart) barStart.addEventListener("click", () => $("start-btn").click());
+  const barTry = $("select-bar-try");
+  if (barTry) barTry.addEventListener("click", () => $("try-btn").click());
+  const barClear = $("select-bar-clear");
+  if (barClear) barClear.addEventListener("click", () => { state.selected.clear(); state.selectingFolders = false; renderFolder(); });
 }
 
 function wireJumpToTop() {
@@ -3616,6 +3739,7 @@ function wireJumpToTop() {
   const update = () => {
     button.hidden = window.scrollY <= document.documentElement.clientHeight;
     if (button.hidden && document.activeElement === button) $("tab-" + state.tab).focus({ preventScroll: true });
+    updateSelectBar();
   };
   button.addEventListener("click", () => {
     $("tab-" + state.tab).focus({ preventScroll: true });

@@ -4,6 +4,12 @@ What changed in each version of Zilcho Forge Media, newest first. The version sh
 bottom of every page comes from `zilcho_forge/__init__.py`. How and when to raise it is in
 [VERSIONING.md](VERSIONING.md).
 
+## 1.3.0 (December 6, 2026)
+
+- Selecting folders or files in Library now opens a floating bottom action bar (Try First, Start, Clear) so you do not have to scroll back to the top on long libraries.
+- History now has filter chips (All, Done, Repaired, Failed, Removed) and a filename search box.
+- Help bubbles ("?") flip downward when near the top of the screen so they never clip off-screen, mobile headers and tabs are more compact with single-row scrollable tabs, and Settings includes a quick link to open Zilcho Subs once connected.
+
 ## 1.2.1 (December 5, 2026)
 
 - Forge can recover a conversion shortened by an excluded subtitle track after checking the full picture and selected audio. Verified repairs have a purple note in History and Waiting to Delete, with a purple border on the waiting item.

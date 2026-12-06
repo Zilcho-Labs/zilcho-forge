@@ -21,7 +21,7 @@ function stub() {
 }
 
 const ctx = vm.createContext({
-  document: stub(), window: stub(), history: stub(), matchMedia: () => stub(),
+  document: stub(), window: stub(), history: stub(), matchMedia: () => stub(), URL,
   location: { hash: "" },
   fetch: () => Promise.reject(new Error("offline")),
   setTimeout: () => 0, clearTimeout: () => {}, console,
@@ -369,5 +369,27 @@ vm.runInContext('state.review = { ready: true, items: [] }', ctx);
   ctx.fetch = refusal(403, { detail: "Choose a new password to continue.", reason: "change-password" });
   await assert.rejects(() => ctx.api("/api/queue"));
   same(went, ["/signin"]);
+
+  // 1.3.0 history filters, search, selection bar label and companion link
+  const hist = [
+    { id: 1, name: "Movie A.mkv", status: "done", repair_note: "" },
+    { id: 2, name: "Movie B.mkv", status: "done", repair_note: "Recovered audio tail" },
+    { id: 3, name: "Show C.mkv", status: "failed", reason: "Broken stream" },
+    { id: 4, name: "Show D.mkv", status: "cancelled" },
+  ];
+  same(ctx.filterHistory(hist, "all", "").map((j) => j.id), [1, 2, 3, 4]);
+  same(ctx.filterHistory(hist, "done", "").map((j) => j.id), [1, 2]);
+  same(ctx.filterHistory(hist, "repaired", "").map((j) => j.id), [2]);
+  same(ctx.filterHistory(hist, "failed", "").map((j) => j.id), [3]);
+  same(ctx.filterHistory(hist, "cancelled", "").map((j) => j.id), [4]);
+  same(ctx.filterHistory(hist, "all", "broken").map((j) => j.id), [3]);
+  same(ctx.filterHistory(hist, "done", "movie b").map((j) => j.id), [2]);
+  assert.strictEqual(ctx.selectionLabel(new Set(["/a", "/b"]), { folders: [{ path: "/a" }, { path: "/b" }], files: [] }), "2 folders selected");
+  assert.strictEqual(ctx.selectionLabel(new Set(["/f1"]), { folders: [], files: [{ path: "/f1" }] }), "1 file selected");
+  assert.strictEqual(ctx.selectionLabel(new Set(["/a", "/f1"]), { folders: [{ path: "/a" }], files: [{ path: "/f1" }] }), "2 items selected");
+  assert.strictEqual(ctx.companionHref("192.168.1.10:8765"), "http:" + "//192.168.1.10:8765/");
+  assert.strictEqual(ctx.companionHref("subs.local:8765"), "http:" + "//subs.local:8765/");
+  assert.strictEqual(ctx.companionHref("javascript:alert(1)"), "");
+  assert.strictEqual(ctx.companionHref(""), "");
   console.log("ok");
 })().catch((e) => { console.error(e); process.exit(1); });

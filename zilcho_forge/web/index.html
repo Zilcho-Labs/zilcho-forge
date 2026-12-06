@@ -242,6 +242,15 @@
   </aside>
 </div>
 
+<div id="select-bar" class="select-bar glass" role="region" aria-label="Selected items" hidden>
+  <strong id="select-bar-count">0 selected</strong>
+  <div class="select-bar-actions">
+    <button type="button" class="btn btn-small" id="select-bar-try" hidden>Try First</button>
+    <button type="button" class="btn btn-primary btn-small" id="select-bar-start">Start</button>
+    <button type="button" class="btn btn-ghost btn-small" id="select-bar-clear">Clear</button>
+  </div>
+</div>
+
 <button type="button" class="queue-toggle btn btn-primary" id="queue-toggle" aria-controls="queue-panel" aria-expanded="false">Queue (<span id="queue-count">0</span>)</button>
 </div>
 
@@ -294,6 +303,10 @@
         <p class="field-note" id="savings-months-empty" hidden>Nothing has been saved yet.</p>
       </details>
     </section>
+    <div class="history-toolbar" id="history-toolbar">
+      <div class="history-filter" id="history-filter" role="group" aria-label="Filter history"></div>
+      <input type="search" class="folder-search history-search" id="history-search" placeholder="Search history..." aria-label="Search history by filename" autocomplete="off" spellcheck="false">
+    </div>
     <ul class="history-list" id="history-list" aria-labelledby="history-h"></ul>
     <p class="empty" id="history-empty" hidden>Finished conversions and items removed from the queue are listed here.</p>
   </div>
@@ -583,6 +596,7 @@
         <div class="conn-actions">
           <button type="button" class="btn btn-small" id="subs-test">Test Connection</button>
           <button type="submit" class="btn btn-small btn-primary">Save</button>
+          <a class="btn btn-small btn-ghost" id="subs-open-link" target="_blank" rel="noopener noreferrer" hidden>Open Zilcho Subs ↗</a>
           <button type="button" class="btn btn-small btn-danger" id="subs-remove" hidden>Remove</button>
         </div>
         <p class="field-note" id="subs-status" role="status"></p>
